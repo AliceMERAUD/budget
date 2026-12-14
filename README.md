@@ -75,14 +75,15 @@ Sur le tableau de bord, l'appli analyse tes mouvements (sur ton appareil uniquem
 | 📈 Hausse de prix | Un abonnement qui augmente de plus de 10 % (et d'au moins 1 €) |
 | 🔍 Petit débit inconnu | Un débit de 1 € ou moins chez un commerçant jamais vu (test de carte volée) |
 | 🏛️ Nouvel organisme qui prélève | Premier prélèvement SEPA d'un organisme inconnu |
+| 💸 Virements fréquents à valider | Au moins 3 virements sortants non catégorisés vers le même bénéficiaire en 3 mois, sans montant ni rythme régulier |
 
-« ✓ Normal » fait disparaître l'alerte ; « Pas moi ? » explique quoi faire (opposition, remboursement d'un prélèvement SEPA, signalement Perceval).
+« ✓ Normal » fait disparaître l'alerte (pour les virements fréquents, « ✓ Valider » permet aussi de tous les classer d'un coup) ; « Pas moi ? » explique quoi faire (opposition, remboursement d'un prélèvement SEPA, signalement Perceval).
 La liste **🔁 Prélèvements réguliers** récapitule tous tes abonnements détectés, leur coût par mois et par an, et ceux qui semblent arrêtés.
 
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.5.0` → `v1.5.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.6.0` → `v1.6.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 

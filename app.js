@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -310,7 +310,7 @@ function findCounterpart(accountId, type, amount, date, excludeIds = []) {
 const uncategorized = () => S.transactions.filter(t => t.type !== 'transfer' && !t.categoryId);
 
 /* ---- Règles de catégorisation automatique ---- */
-const STOP = new Set(['PRLV', 'PRELEVEMENT', 'PRELEVMT', 'SEPA', 'CB', 'CARTE', 'PAIEMENT', 'PAR', 'ACHAT', 'VIR', 'VIREMENT', 'VIRT', 'INST', 'INSTANTANE', 'RECU', 'EMIS', 'FACTURE', 'DU', 'LE', 'LA', 'DE', 'DES', 'EUR', 'EN', 'FAVEUR', 'TPE', 'REF', 'MOTIF', 'ECHEANCE', 'ECH', 'NUM', 'NO', 'FRAIS', 'COMMERCE', 'ELECTRONIQUE', 'DEBIT', 'CREDIT', 'POUR', 'AU', 'ET', 'SA', 'SAS', 'SARL', 'FR', 'WWW', 'COM', 'HTTPS']);
+const STOP = new Set(['PRLV', 'PRELEVEMENT', 'PRELEVMT', 'SEPA', 'CB', 'CARTE', 'PAIEMENT', 'PAR', 'ACHAT', 'VIR', 'VIREMENT', 'VIRT', 'INST', 'INSTANTANE', 'RECU', 'EMIS', 'FACTURE', 'DU', 'LE', 'LA', 'DE', 'DES', 'EUR', 'EN', 'FAVEUR', 'TPE', 'REF', 'MOTIF', 'ECHEANCE', 'ECH', 'NUM', 'NO', 'FRAIS', 'COMMERCE', 'ELECTRONIQUE', 'DEBIT', 'CREDIT', 'POUR', 'AU', 'ET', 'SA', 'SAS', 'SARL', 'FR', 'WWW', 'COM', 'HTTPS', 'VERS', 'BENEFICIAIRE', 'BENEF', 'DONNEUR', 'ORDRE', 'MR', 'MME', 'MLLE']);
 function merchantKey(label) {
   const words = norm(label)
     .replace(/[^A-Z0-9 ]/g, ' ')
@@ -699,6 +699,18 @@ function fraudScan() {
     if (r.amount > r.base * 1.1 && r.amount - r.base >= 100 && recent(r.last)) add({ id: 'hike|' + r.accountId + '|' + r.key + '|' + r.last, level: 'warning', icon: '📈', title: 'Hausse de prix',
       text: `${r.label} : ${fmt(r.amount)} au lieu de ${fmt(Math.round(r.base))} habituellement (+${pct((r.amount - r.base) / r.base)}).`, tx: r.txs[r.txs.length - 1], q: r.key });
   }
+  // Virements sortants fréquents, non catégorisés et sans régularité
+  const recKeys = new Set(recurring.map(r => r.accountId + '|' + r.key));
+  for (const g of groups.values()) {
+    const txs = g.txs.filter(t => !t.categoryId && recent(t.date) && /\bVIR\b|VIREMENT|\bVIRT\b/.test(norm(t.label)))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    if (txs.length < 3 || recKeys.has(g.accountId + '|' + g.key)) continue;
+    const amts = txs.map(t => t.amount), total = amts.reduce((a, b) => a + b, 0);
+    const last = txs[txs.length - 1];
+    add({ id: 'virfreq|' + g.accountId + '|' + g.key, kind: 'virfreq', level: 'warning', icon: '💸', title: 'Virements fréquents à valider',
+      text: `${txs.length} virements non catégorisés vers « ${g.key.toLowerCase()} » en 3 mois, sans régularité (${fmt(Math.min(...amts))} à ${fmt(Math.max(...amts))}, total ${fmt(total)}). Tu les reconnais ?`,
+      tx: last, txs, q: g.key, accountId: g.accountId });
+  }
   for (const g of groups.values()) {
     const txs = g.txs.filter(t => recent(t.date));
     for (let i = 0; i < txs.length; i++) for (let j = i + 1; j < txs.length; j++) {
@@ -745,8 +757,12 @@ function fraudCard() {
         h('span', { class: 'status', style: 'padding-right:10px;white-space:nowrap;flex:none' }, h('span', { class: 'dot', style: `background:${levelColor[a.level]}` }), a.level === 'critical' ? '✕ Urgent' : '! À vérifier')),
       h('div', { class: 'small', style: 'margin:3px 10px 6px 0' }, a.text),
       h('div', { style: 'display:flex;gap:6px;padding-right:10px' },
-        h('button', { class: 'btn sm', style: 'flex:1;padding:7px 4px', onclick: () => dismissAlert(a.id) }, '✓ Normal'),
-        h('button', { class: 'btn sm', style: 'flex:1;padding:7px 4px', onclick: () => txForm(a.tx) }, 'Voir'),
+        a.kind === 'virfreq'
+          ? h('button', { class: 'btn sm', style: 'flex:1;padding:7px 4px', onclick: () => validateTransfers(a) }, '✓ Valider')
+          : h('button', { class: 'btn sm', style: 'flex:1;padding:7px 4px', onclick: () => dismissAlert(a.id) }, '✓ Normal'),
+        h('button', { class: 'btn sm', style: 'flex:1;padding:7px 4px', onclick: () => {
+          if (a.kind === 'virfreq') { txFilter = { q: a.q.split(' ')[0], acc: a.accountId, cat: '', month: '' }; go('tx'); } else txForm(a.tx);
+        } }, 'Voir'),
         h('button', { class: 'btn sm', style: 'flex:1.3;padding:7px 4px', onclick: () => fraudHelp() }, 'Pas moi ?')))),
     alerts.length > 3 && h('button', { class: 'btn sm block', style: 'width:100%', onclick: () => { showAllAlerts = !showAllAlerts; refresh(); } },
       showAllAlerts ? 'Réduire' : `Voir les ${alerts.length - 3} autre${alerts.length - 3 > 1 ? 's' : ''} alerte${alerts.length - 3 > 1 ? 's' : ''}`),
@@ -776,6 +792,34 @@ function recurringSheet(recurring) {
       h('ul', { class: 'list' }, active.map(item))] : h('div', { class: 'empty' }, 'Aucun prélèvement régulier détecté pour l\'instant. Il en faut au moins deux occurrences.'),
     stopped.length > 0 && [h('div', { class: 'section-title' }, 'Semblent arrêtés'), h('ul', { class: 'list' }, stopped.map(item))],
     h('button', { class: 'btn block', style: 'margin-top:12px', onclick: closeSheet }, 'Fermer'));
+}
+
+/** Valider des virements répétés : on peut les classer d'un coup (et l'appli s'en souviendra). */
+function validateTransfers(a) {
+  const s = h('select', null,
+    h('option', { value: '' }, '— Laisser sans catégorie —'),
+    h('optgroup', { label: 'Dépenses' }, S.categories.filter(c => c.kind === 'expense').sort(byName).map(c => h('option', { value: 'c:' + c.id }, `${c.emoji} ${c.name}`))),
+    S.accounts.length > 1 && h('optgroup', { label: 'Virement entre mes comptes' },
+      S.accounts.filter(x => x.id !== a.accountId).map(x => h('option', { value: 't:' + x.id }, `↔ vers ${x.name}`))));
+  openSheet('Valider ces virements',
+    h('p', { class: 'muted small' }, `${a.txs.length} virements vers « ${a.q.toLowerCase()} » :`),
+    h('ul', { class: 'list', style: 'margin-bottom:8px' }, a.txs.slice().reverse().map(t => h('li', { style: 'cursor:default;padding:7px 2px' },
+      h('div', { class: 'grow small' }, h('div', { class: 'ellipsis' }, t.label), h('div', { class: 'muted' }, dayLabel(t.date))),
+      h('div', { class: 'num', style: 'font-weight:600' }, fmtSigned(-t.amount))))),
+    h('label', { class: 'f' }, h('span', null, 'Les classer dans (optionnel)'), s),
+    h('p', { class: 'muted small' }, 'Si tu choisis une catégorie, elle est appliquée à tous ces virements et retenue pour les suivants.'),
+    h('div', { class: 'btns' },
+      h('button', { class: 'btn', onclick: () => { closeSheet(); fraudHelp(); } }, 'Pas moi ?'),
+      h('button', { class: 'btn primary', onclick: () => {
+        const target = s.value;
+        if (target) {
+          for (const t of a.txs) if (S.transactions.includes(t) && !t.categoryId && t.type === 'expense') classify(t, target);
+          learnRule(a.txs[a.txs.length - 1].label, target);
+        }
+        S.settings.okAlerts = [...new Set([...(S.settings.okAlerts || []), a.id])].slice(-500);
+        save(); closeSheet(); refresh();
+        toast(target ? `✓ Validés et classés : ${targetLabel(target)}` : '✓ Virements validés');
+      } }, '✓ Valider')));
 }
 
 function fraudHelp() {
