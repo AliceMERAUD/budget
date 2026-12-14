@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.9.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -511,19 +511,19 @@ function render() {
   const app = $('#app');
   app.innerHTML = '';
   if (!S) { app.append(lockView()); return; }
-  const def = TABS.find(t => t[0] === tab) || ['categorize', '', '', 'Catégoriser'];
-  const navTab = tab === 'categorize' ? 'tx' : tab;
+  const def = TABS.find(t => t[0] === tab) || { categorize: ['', '', '', 'Catégoriser'], forecast: ['', '', '', 'Prévisions'] }[tab];
+  const navTab = { categorize: 'tx', forecast: 'home' }[tab] || tab;
   app.append(h('header', { class: 'topbar' },
     h('h1', null, def[3]),
     h('button', { class: 'btn sm', onclick: lock, 'aria-label': 'Verrouiller', title: 'Verrouiller' }, '🔒')));
   const view = h('main', { class: 'view' });
   app.append(view);
-  const VIEWS = { home: homeView, tx: txView, categorize: categorizeView, import: importView, goals: goalsView, settings: settingsView };
+  const VIEWS = { home: homeView, tx: txView, categorize: categorizeView, forecast: forecastView, import: importView, goals: goalsView, settings: settingsView };
   view.append(...[].concat(VIEWS[tab]()));
   app.append(h('nav', { class: 'nav' }, TABS.map(([id, ico, label]) =>
     h('button', { class: navTab === id ? 'active' : '', onclick: () => go(id), 'aria-current': navTab === id ? 'page' : null },
       h('span', { class: 'ico' }, ico), label))));
-  if (!['import', 'settings', 'categorize'].includes(tab)) app.append(h('button', { class: 'fab', 'aria-label': 'Ajouter un mouvement', onclick: () => txForm() }, '+'));
+  if (!['import', 'settings', 'categorize', 'forecast'].includes(tab)) app.append(h('button', { class: 'fab', 'aria-label': 'Ajouter un mouvement', onclick: () => txForm() }, '+'));
 }
 function refresh() { const y = scrollY; render(); scrollTo(0, y); }
 
@@ -883,6 +883,194 @@ function breakdownCard(kind, st) {
     })) : h('div', { class: 'empty' }, isInc ? 'Aucun revenu ce mois-ci.' : 'Aucune dépense ce mois-ci.'));
 }
 
+/* =====================================================================
+ * Prévisions sur 5 ans
+ * ===================================================================== */
+function historyBase() {
+  const cur = monthOf(today());
+  const months = [1, 2, 3, 4, 5, 6].map(i => monthStats(addMonths(cur, -i))).filter(m => m.inc || m.exp);
+  return {
+    n: months.length,
+    inc: months.length ? Math.round(median(months.map(m => m.inc)) / 100) * 100 : 0,
+    exp: months.length ? Math.round(median(months.map(m => m.exp)) / 100) * 100 : 0,
+  };
+}
+function getForecast() {
+  if (!S.forecast) {
+    const b = historyBase();
+    S.forecast = { salary: b.inc, raise: 2, other: 0, expenses: b.exp, inflation: 2, yield: 1.5, events: [] };
+  }
+  return S.forecast;
+}
+/** Simulation mois par mois sur 60 mois. Prudent : pas d'augmentation, dépenses +10 %, rendement divisé par 2. */
+function simulate(f, prudent = false) {
+  let nw = netWorth(today());
+  const start = monthOf(today());
+  const pts = [];
+  let interest = 0, negAt = null;
+  for (let i = 1; i <= 60; i++) {
+    const ym = addMonths(start, i);
+    const y = Math.floor((i - 1) / 12);
+    const inc = f.salary * Math.pow(1 + (prudent ? 0 : f.raise) / 100, y) + f.other;
+    const exp = f.expenses * (prudent ? 1.1 : 1) * Math.pow(1 + f.inflation / 100, y);
+    const it = nw > 0 ? nw * (f.yield / (prudent ? 2 : 1)) / 100 / 12 : 0;
+    const ev = f.events.filter(e => e.month === ym).reduce((s, e) => s + e.amount, 0);
+    nw += it + inc - exp + ev;
+    interest += it;
+    if (nw < 0 && !negAt) negAt = ym;
+    pts.push({ m: ym, v: Math.round(nw) });
+  }
+  return { pts, interest: Math.round(interest), negAt };
+}
+function forecastChart(series) {
+  const W = 360, H = 200, L = 52, R = 10, T = 12, B = 24;
+  const all = series.flatMap(s => s.pts.map(p => p.v)).concat([series[0].start]);
+  let lo = Math.min(0, ...all), hi = Math.max(...all);
+  if (hi === lo) hi = lo + 100000;
+  const step = niceStep((hi - lo) / 4);
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  const n = series[0].pts.length;
+  const x = i => L + (W - L - R) * (i / n);
+  const y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Prévision du patrimoine sur 5 ans"><g class="grid">`;
+  for (let v = lo; v <= hi + 1; v += step) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${esc(fmtAxis(v))}</text>`;
+  s += '</g>';
+  if (lo < 0) s += `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" style="stroke:var(--text-2);stroke-width:1"/>`;
+  series[0].pts.forEach((p, i) => { if (p.m.endsWith('-01')) s += `<text x="${x(i + 1)}" y="${H - 6}" text-anchor="middle">${p.m.slice(0, 4)}</text>`; });
+  for (const se of series) {
+    const d = `M${x(0)},${y(se.start)}` + se.pts.map((p, i) => `L${x(i + 1).toFixed(1)},${y(p.v).toFixed(1)}`).join('');
+    s += `<path d="${d}" style="fill:none;stroke:${se.color};stroke-width:2;stroke-linejoin:round;stroke-linecap:round${se.dashed ? ';stroke-dasharray:5 4' : ''}"/>`;
+  }
+  const cols = [];
+  series[0].pts.forEach((p, i) => {
+    s += `<g class="hl" data-i="${i}" opacity="0"><line x1="${x(i + 1)}" x2="${x(i + 1)}" y1="${T}" y2="${H - B}" style="stroke:var(--text-2);stroke-dasharray:3 3"/>` +
+      series.map(se => `<circle cx="${x(i + 1)}" cy="${y(se.pts[i].v)}" r="4.5" style="fill:${se.color};stroke:var(--surface);stroke-width:2"/>`).join('') + '</g>';
+    const half = (W - L - R) / n / 2;
+    cols.push({ i, x0: x(i + 1) - half, x1: x(i + 1) + half, cx: x(i + 1), ty: Math.min(...series.map(se => y(se.pts[i].v))),
+      html: `<b>${esc(monthLabel(p.m))}</b>` + series.map(se => `<br>${esc(se.name)} : ${esc(fmt0(se.pts[i].v))}`).join('') });
+  });
+  s += '</svg>';
+  const wrap = h('div', { class: 'chart' });
+  wrap.innerHTML = s;
+  attachTip(wrap, wrap.firstChild, cols, W, H);
+  return h('div', null,
+    h('div', { class: 'legend' }, series.map(se => h('span', null, h('i', { style: `background:${se.color};${se.dashed ? 'opacity:.6' : ''}` }), se.name))),
+    wrap);
+}
+
+function forecastView() {
+  const f = getForecast();
+  const base = historyBase();
+  const results = h('div');
+  const euro = (key, label, hint) => {
+    const inp = h('input', { type: 'text', inputmode: 'decimal', value: (f[key] / 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 }).replace(/\s/g, ' ') });
+    inp.addEventListener('input', () => { const v = parseAmount(inp.value.replace(/\s/g, '')); if (v != null) { f[key] = Math.abs(v); save(); drawResults(); } });
+    return h('label', { class: 'f', style: 'margin:8px 0' }, h('span', null, label), inp, hint && h('span', { class: 'muted small', style: 'display:block;margin-top:3px' }, hint));
+  };
+  const percent = (key, label) => {
+    const inp = h('input', { type: 'text', inputmode: 'decimal', value: String(f[key]).replace('.', ',') });
+    inp.addEventListener('input', () => { const v = parseFloat(inp.value.replace(',', '.')); if (isFinite(v) && v > -50 && v < 100) { f[key] = v; save(); drawResults(); } });
+    return h('label', { class: 'f', style: 'margin:8px 0' }, h('span', null, label), inp);
+  };
+
+  // Événements ponctuels
+  const evList = h('div');
+  function drawEvents() {
+    evList.innerHTML = '';
+    [...f.events].sort((a, b) => a.month.localeCompare(b.month)).forEach(e => evList.append(h('div', { class: 'row between', style: 'padding:8px 0;border-bottom:1px solid var(--border)' },
+      h('div', { class: 'grow' }, h('div', { class: 'ellipsis' }, e.label || 'Événement'), h('div', { class: 'muted small' }, monthLabel(e.month))),
+      h('span', { class: 'num ' + (e.amount > 0 ? 'pos' : ''), style: 'font-weight:600' }, fmtSigned(e.amount)),
+      h('button', { class: 'btn sm', 'aria-label': 'Retirer', onclick: () => { f.events = f.events.filter(x => x !== e); save(); drawEvents(); drawResults(); } }, '✕'))));
+  }
+  drawEvents();
+  const evLabel = h('input', { type: 'text', placeholder: 'Ex. Achat voiture, prime…' });
+  const evAmount = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Montant €' });
+  const evMonth = h('input', { type: 'month', value: addMonths(monthOf(today()), 12) });
+  const evType = h('select', null, h('option', { value: '-1' }, 'Dépense'), h('option', { value: '1' }, 'Rentrée d\'argent'));
+
+  function drawResults() {
+    results.innerHTML = '';
+    const start = netWorth(today());
+    const main = simulate(f), safe = simulate(f, true);
+    const at = (r, i) => r.pts[i - 1].v;
+    const monthlySave = f.salary + f.other - f.expenses;
+    const rate = f.salary + f.other > 0 ? monthlySave / (f.salary + f.other) : null;
+    results.append(...[
+      h('div', { class: 'kpi hero', style: 'margin-top:12px' },
+        h('div', { class: 'label' }, `Patrimoine estimé en ${monthLabel(main.pts[59].m)}`),
+        h('div', { class: 'value num' }, fmt0(at(main, 60))),
+        h('div', { class: 'sub' }, `Scénario prudent : ${fmt0(at(safe, 60))} · aujourd'hui : ${fmt0(start)}`)),
+      h('div', { class: 'kpis' },
+        h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Dans 1 an'), h('div', { class: 'value num' }, fmt0(at(main, 12))), h('div', { class: 'sub' }, 'prudent : ' + fmt0(at(safe, 12)))),
+        h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Dans 3 ans'), h('div', { class: 'value num' }, fmt0(at(main, 36))), h('div', { class: 'sub' }, 'prudent : ' + fmt0(at(safe, 36)))),
+        h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Épargne par mois'), h('div', { class: 'value num ' + (monthlySave >= 0 ? 'pos' : '') }, fmtSigned(monthlySave).replace(/,00/, '')), h('div', { class: 'sub' }, rate == null ? 'la 1re année' : `${pct(rate)} des revenus, la 1re année`)),
+        h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Intérêts sur 5 ans'), h('div', { class: 'value num' }, fmt0(main.interest)), h('div', { class: 'sub' }, `à ${String(f.yield).replace('.', ',')} % par an`))),
+      main.negAt && h('div', { class: 'card', style: 'border-left:4px solid var(--critical)' }, statusChip('critical', `Patrimoine négatif à partir de ${monthLabel(main.negAt)}`),
+        h('div', { class: 'muted small', style: 'margin-top:4px' }, 'Avec ces hypothèses, tes dépenses dépassent tes revenus. Réduis les dépenses prévues ou revois tes événements.')),
+      !main.negAt && safe.negAt && h('div', { class: 'card', style: 'border-left:4px solid var(--warning)' }, statusChip('warning', `Dans le scénario prudent, patrimoine négatif dès ${monthLabel(safe.negAt)}`)),
+      h('div', { class: 'card' }, h('h2', null, 'Évolution prévue ', h('span', { class: 'muted' }, '· 5 ans')),
+        forecastChart([
+          { name: 'Prévu', pts: main.pts, start, color: 'var(--series-1)' },
+          { name: 'Prudent', pts: safe.pts, start, color: 'var(--series-2)', dashed: true }]),
+        h('p', { class: 'muted small', style: 'margin:8px 0 0' }, 'Prudent = pas d\'augmentation de salaire, dépenses 10 % plus élevées, rendement divisé par deux.'))].filter(Boolean));
+    // Objectifs d'épargne
+    const goals = S.goals.filter(g => g.type === 'saving');
+    if (goals.length) results.append(h('div', { class: 'card' }, h('h2', null, '🎯 Tes objectifs d\'épargne'),
+      goals.map(g => {
+        const { cur } = goalProgress(g);
+        let txt;
+        if (cur >= g.target) txt = statusChip('good', 'Déjà atteint');
+        else {
+          const hit = main.pts.find(p => cur + (p.v - start) >= g.target);
+          const late = hit && g.deadline && hit.m > monthOf(g.deadline);
+          txt = hit ? statusChip(late ? 'warning' : 'good', `Atteint vers ${monthLabel(hit.m)}${late ? ' (après l\'échéance)' : ''}`) : statusChip('critical', 'Pas atteint d\'ici 5 ans');
+        }
+        return h('div', { class: 'row between', style: 'padding:8px 0;border-bottom:1px solid var(--border);gap:10px' }, h('span', { class: 'ellipsis' }, `${g.emoji || '🎯'} ${g.name} · ${fmt0(g.target)}`), txt);
+      }),
+      h('p', { class: 'muted small', style: 'margin:8px 0 0' }, 'Estimation si toute ton épargne mensuelle va vers cet objectif.')));
+    results.append(h('p', { class: 'muted small', style: 'text-align:center' }, 'Projection indicative, basée sur tes hypothèses : ce n\'est pas un conseil financier.'));
+  }
+
+  const out = [
+    h('button', { class: 'btn sm', style: 'margin-top:4px', onclick: () => go('home') }, '‹ Retour'),
+    h('details', { class: 'card', open: !S.forecastSeen },
+      h('summary', null, h('b', null, '⚙️ Mes hypothèses')),
+      base.n > 0 && h('div', { class: 'note', style: 'margin:10px 0' },
+        `D'après tes ${base.n} derniers mois : revenu médian ${fmt0(base.inc)}, dépenses médianes ${fmt0(base.exp)}. `,
+        h('a', { href: '#', onclick: e => { e.preventDefault(); f.salary = base.inc; f.other = 0; f.expenses = base.exp; save(); refresh(); } }, 'Reprendre ces valeurs')),
+      h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:0 10px' },
+        euro('salary', 'Salaire net / mois (€)'), percent('raise', 'Augmentation / an (%)'),
+        euro('expenses', 'Dépenses / mois (€)'), percent('inflation', 'Hausse des dépenses / an (%)'),
+        euro('other', 'Autres revenus / mois (€)'), percent('yield', 'Rendement épargne / an (%)')),
+      h('div', { class: 'section-title', style: 'margin-top:14px' }, 'Grosses dépenses ou rentrées prévues'),
+      evList,
+      h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px' },
+        evLabel, evAmount, evType, evMonth),
+      h('button', { class: 'btn block', style: 'margin-top:8px', onclick: () => {
+        const v = parseAmount(evAmount.value);
+        if (!v || !evMonth.value) { toast('Indique un montant et un mois.'); return; }
+        f.events.push({ id: uid(), label: evLabel.value.trim(), amount: Math.abs(v) * +evType.value, month: evMonth.value });
+        evLabel.value = ''; evAmount.value = '';
+        save(); drawEvents(); drawResults();
+      } }, '＋ Ajouter cet événement')),
+    results,
+  ];
+  S.forecastSeen = true; save();
+  drawResults();
+  return out;
+}
+
+function forecastCard() {
+  const f = getForecast();
+  const r = simulate(f);
+  const v = r.pts[59].v;
+  return h('div', { class: 'card', style: 'cursor:pointer', onclick: () => go('forecast') },
+    h('div', { class: 'row between' },
+      h('div', null, h('h2', { style: 'margin:0' }, '📈 Prévision à 5 ans'),
+        h('div', { class: 'muted small' }, `Patrimoine estimé en ${monthLabel(r.pts[59].m)}`)),
+      h('div', { style: 'text-align:right' }, h('div', { class: 'num', style: 'font-size:20px;font-weight:700' }, fmt0(v)), h('div', { class: 'muted small' }, 'Ajuster ›'))));
+}
+
 function homeView() {
   const st = monthStats(curMonth);
   const isCur = curMonth === monthOf(today());
@@ -940,6 +1128,7 @@ function homeView() {
   // Graphiques 12 mois
   const months = Array.from({ length: 12 }, (_, i) => addMonths(curMonth, i - 11));
   out.push(h('div', { class: 'card' }, h('h2', null, 'Revenus et dépenses ', h('span', { class: 'muted' }, '· 12 mois')), incomeExpenseChart(months)));
+  if (S.transactions.length) out.push(forecastCard());
   out.push(h('div', { class: 'card' }, h('h2', null, 'Évolution du patrimoine ', h('span', { class: 'muted' }, '· 12 mois')),
     lineChart(months.map(m => ({ m, v: netWorth(m === monthOf(today()) ? today() : lastDay(m)) })), 'Évolution du patrimoine')));
 
@@ -1938,6 +2127,7 @@ function goalsView() {
     })));
   }
   out.push(h('button', { class: 'btn primary block', style: 'margin-top:16px', onclick: () => goalForm() }, '＋ Nouvel objectif'));
+  out.push(h('button', { class: 'btn block', style: 'margin-top:10px', onclick: () => go('forecast') }, '📈 Voir mes prévisions sur 5 ans'));
   return out;
 }
 /** Sélection multiple en pastilles, avec une pastille « Tout ». */
