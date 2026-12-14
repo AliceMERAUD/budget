@@ -6,7 +6,7 @@
   --border: #e3e5e9;
   --text: #191919;
   --text-2: #666666;
-  --accent: #1f6fd1;
+  --accent: #047857;
   --accent-ink: #ffffff;
   --income: #00a07f;        /* texte des montants positifs */
   --expense: #191919;       /* les dépenses restent en encre neutre */
@@ -31,7 +31,7 @@
     --border: #2e3035;
     --text: #efefef;
     --text-2: #9c9c9c;
-    --accent: #3b8ff0;
+    --accent: #10a170;
     --income: #2fd0a6;
     --expense: #efefef;
     --series-1: #338ced;
@@ -91,7 +91,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   position: fixed; right: 18px; bottom: calc(var(--nav-h) + var(--safe-b) + 16px); z-index: 11;
   width: 58px; height: 58px; border-radius: 50%; border: 0; cursor: pointer;
   background: var(--accent); color: var(--accent-ink); font-size: 30px; line-height: 1;
-  box-shadow: 0 6px 18px rgba(31,111,209,.35);
+  box-shadow: 0 6px 18px rgba(4,120,87,.35);
 }
 
 /* ---------- Cards & lists ---------- */
