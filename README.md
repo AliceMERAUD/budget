@@ -63,7 +63,7 @@ Remplace les montants et les noms par des valeurs fictives et envoie ce texte : 
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.2.0` → `v1.2.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.2.1` → `v1.2.2`). Tes données ne sont pas touchées.
 
 ## Fichiers
 

@@ -6,7 +6,8 @@
   --border: #e3e5e9;
   --text: #191919;
   --text-2: #666666;
-  --accent: #047857;
+  --accent: #10b981;
+  --accent-text: #047857;
   --accent-ink: #ffffff;
   --income: #00a07f;        /* texte des montants positifs */
   --expense: #191919;       /* les dépenses restent en encre neutre */
@@ -31,7 +32,8 @@
     --border: #2e3035;
     --text: #efefef;
     --text-2: #9c9c9c;
-    --accent: #10a170;
+    --accent: #10b981;
+    --accent-text: #34d399;
     --income: #2fd0a6;
     --expense: #efefef;
     --series-1: #338ced;
@@ -53,6 +55,7 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--accent-text); }
 .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .muted { color: var(--text-2); }
 .small { font-size: 13px; }
@@ -85,13 +88,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
   color: var(--text-2); font-size: 11px;
 }
 .nav button .ico { font-size: 21px; line-height: 1; filter: grayscale(1); opacity: .75; }
-.nav button.active { color: var(--accent); font-weight: 600; }
+.nav button.active { color: var(--accent-text); font-weight: 600; }
 .nav button.active .ico { filter: none; opacity: 1; }
 .fab {
   position: fixed; right: 18px; bottom: calc(var(--nav-h) + var(--safe-b) + 16px); z-index: 11;
   width: 58px; height: 58px; border-radius: 50%; border: 0; cursor: pointer;
   background: var(--accent); color: var(--accent-ink); font-size: 30px; line-height: 1;
-  box-shadow: 0 6px 18px rgba(4,120,87,.35);
+  box-shadow: 0 6px 18px rgba(16,185,129,.4);
 }
 
 /* ---------- Cards & lists ---------- */
@@ -169,7 +172,7 @@ input.big { font-size: 28px; font-weight: 700; text-align: center; }
   border: 0; border-radius: 12px; padding: 12px 16px; font-weight: 600; cursor: pointer; min-height: 46px;
   background: var(--surface-2); border: 1px solid var(--border);
 }
-.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; }
 .btn.danger { color: var(--critical); }
 .btn.block { width: 100%; display: block; }
 .btn.sm { padding: 7px 11px; min-height: 0; font-size: 14px; border-radius: 9px; }
