@@ -7,6 +7,7 @@ Application de budget personnelle, **privée et chiffrée**, qui s'installe sur 
 - Virements entre comptes reconnus automatiquement, doublons détectés
 - Catégories personnalisables + règles automatiques qui apprennent de tes choix
 - Objectifs d'épargne sur un ou plusieurs comptes (avec montant à mettre de côté par mois) et plafonds de dépenses mensuels sur un groupe de catégories et de comptes (ou tout)
+- Scénarios comparés sur 5 ans, modifiables mois par mois
 - Prévisions sur 5 ans (salaire, dépenses, inflation, événements prévus, scénario prudent)
 - Anti-arnaque : abonnements détectés, doubles débits, hausses de prix, petits débits suspects
 - Indicateurs : patrimoine, revenus/dépenses, taux d’épargne, dépenses par catégorie, revenus par source (réguliers/ponctuels), évolution sur 12 mois
@@ -73,6 +74,13 @@ tes dépenses, leur hausse annuelle (inflation), le rendement de ton épargne et
 Tu obtiens le patrimoine estimé à 1, 3 et 5 ans, un scénario prudent (pas d'augmentation, dépenses +10 %, rendement divisé par deux),
 le graphique mois par mois et la date estimée à laquelle chaque objectif d'épargne sera atteint.
 
+## 🧪 Scénarios (onglet de Objectifs)
+
+Jusqu'à 4 scénarios comparés sur un même graphique (patrimoine à 1, 3 et 5 ans). Chaque scénario a un salaire et des dépenses
+mensuels « en gros », modifiables ensuite **mois par mois** sur 5 ans, ou pour **toute une année** d'un coup
+(augmentation, congé parental, gros achat…). Une case vide reprend la valeur de base ; les mois modifiés sont surlignés.
+« Dupliquer » permet de partir d'un scénario existant pour tester une variante.
+
 ## 🛡️ Anti-arnaque
 
 Sur le tableau de bord, l'appli analyse tes mouvements (sur ton appareil uniquement) et signale :
@@ -92,7 +100,7 @@ La liste **🔁 Prélèvements réguliers** récapitule tous tes abonnements dé
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.9.0` → `v1.9.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.10.0` → `v1.10.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 

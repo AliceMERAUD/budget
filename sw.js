@@ -1,6 +1,6 @@
 /* Service worker : permet d'ouvrir l'appli hors connexion.
  * Il ne met en cache que les fichiers de l'appli (jamais tes données, qui restent chiffrées dans IndexedDB). */
-const CACHE = 'mon-budget-v1.9.0';
+const CACHE = 'mon-budget-v1.10.0';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png',
   'lib/pdf.min.js', 'lib/pdf.worker.min.js'];

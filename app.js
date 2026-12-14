@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.10.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -511,19 +511,19 @@ function render() {
   const app = $('#app');
   app.innerHTML = '';
   if (!S) { app.append(lockView()); return; }
-  const def = TABS.find(t => t[0] === tab) || { categorize: ['', '', '', 'Catégoriser'], forecast: ['', '', '', 'Prévisions'] }[tab];
-  const navTab = { categorize: 'tx', forecast: 'home' }[tab] || tab;
+  const def = TABS.find(t => t[0] === tab) || { categorize: ['', '', '', 'Catégoriser'], forecast: ['', '', '', 'Prévisions'], scenario: ['', '', '', 'Scénario'] }[tab];
+  const navTab = { categorize: 'tx', forecast: 'home', scenario: 'goals' }[tab] || tab;
   app.append(h('header', { class: 'topbar' },
     h('h1', null, def[3]),
     h('button', { class: 'btn sm', onclick: lock, 'aria-label': 'Verrouiller', title: 'Verrouiller' }, '🔒')));
   const view = h('main', { class: 'view' });
   app.append(view);
-  const VIEWS = { home: homeView, tx: txView, categorize: categorizeView, forecast: forecastView, import: importView, goals: goalsView, settings: settingsView };
+  const VIEWS = { home: homeView, tx: txView, categorize: categorizeView, forecast: forecastView, scenario: scenarioEditor, import: importView, goals: goalsView, settings: settingsView };
   view.append(...[].concat(VIEWS[tab]()));
   app.append(h('nav', { class: 'nav' }, TABS.map(([id, ico, label]) =>
     h('button', { class: navTab === id ? 'active' : '', onclick: () => go(id), 'aria-current': navTab === id ? 'page' : null },
       h('span', { class: 'ico' }, ico), label))));
-  if (!['import', 'settings', 'categorize', 'forecast'].includes(tab)) app.append(h('button', { class: 'fab', 'aria-label': 'Ajouter un mouvement', onclick: () => txForm() }, '+'));
+  if (!['import', 'settings', 'categorize', 'forecast', 'scenario'].includes(tab)) app.append(h('button', { class: 'fab', 'aria-label': 'Ajouter un mouvement', onclick: () => txForm() }, '+'));
 }
 function refresh() { const y = scrollY; render(); scrollTo(0, y); }
 
@@ -2094,10 +2094,186 @@ function capRow(g, ym) {
     h('div', { class: 'bar' }, h('span', { style: `width:${Math.min(100, r * 100)}%;background:${color}` })),
     h('div', { class: 'row between', style: 'margin-top:4px' }, statusChip(level, text), h('span', { class: 'muted small' }, pct(r))));
 }
+/* =====================================================================
+ * Scénarios (onglet de Objectifs) : salaire et dépenses mois par mois sur 5 ans
+ * ===================================================================== */
+let goalsTab = 'goals', editScenarioId = null;
+const SC_COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600'];
+function scenarios() {
+  if (!S.scenarios || !S.scenarios.length) {
+    const b = historyBase();
+    S.scenarios = [{ id: uid(), name: 'Actuel', salary: b.inc, expenses: b.exp, over: {} }];
+  }
+  return S.scenarios;
+}
+const scMonths = () => { const s = monthOf(today()); return Array.from({ length: 60 }, (_, i) => addMonths(s, i + 1)); };
+function runScenario(sc) {
+  let nw = netWorth(today());
+  return scMonths().map(m => {
+    const o = sc.over[m] || {};
+    const inc = o.inc ?? sc.salary, exp = o.exp ?? sc.expenses;
+    nw += inc - exp;
+    return { m, inc, exp, net: inc - exp, nw, edited: o.inc != null || o.exp != null };
+  });
+}
+const euroVal = c => (c / 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 }).replace(/\s/g, ' ');
+
+function scenariosView() {
+  const list = scenarios();
+  const start = netWorth(today());
+  const runs = list.map(sc => runScenario(sc));
+  const out = [];
+  out.push(h('div', { class: 'card' }, h('h2', null, 'Comparaison ', h('span', { class: 'muted' }, '· patrimoine sur 5 ans')),
+    forecastChart(list.map((sc, i) => ({ name: sc.name, pts: runs[i].map(r => ({ m: r.m, v: r.nw })), start, color: SC_COLORS[i % 4] }))),
+    h('table', { style: 'width:100%;border-collapse:collapse;margin-top:10px;font-size:13.5px' },
+      h('thead', null, h('tr', { class: 'muted' }, h('th', { style: 'text-align:left;font-weight:500' }, ''), ['1 an', '3 ans', '5 ans'].map(t => h('th', { style: 'text-align:right;font-weight:500' }, t)))),
+      h('tbody', null, list.map((sc, i) => h('tr', { style: 'border-top:1px solid var(--border)' },
+        h('td', { style: 'padding:7px 0' }, h('span', { class: 'dot', style: `background:${SC_COLORS[i % 4]};margin-right:6px` }), sc.name),
+        [12, 36, 60].map(n => h('td', { class: 'num', style: 'text-align:right' }, fmt0(runs[i][n - 1].nw)))))))));
+
+  list.forEach((sc, i) => {
+    const r = runs[i];
+    const avg = r.reduce((s, x) => s + x.net, 0) / r.length;
+    const edits = r.filter(x => x.edited).length;
+    out.push(h('div', { class: 'card' },
+      h('div', { class: 'row between' }, h('b', null, h('span', { class: 'dot', style: `background:${SC_COLORS[i % 4]};margin-right:8px` }), sc.name),
+        h('b', { class: 'num' }, fmt0(r[59].nw))),
+      h('div', { class: 'muted small', style: 'margin-top:4px' },
+        `Salaire ${fmt0(sc.salary)} · dépenses ${fmt0(sc.expenses)} par mois · épargne moyenne ${fmtSigned(Math.round(avg / 100) * 100).replace(/,00/, '')}/mois`,
+        edits ? ` · ${edits} mois modifié${edits > 1 ? 's' : ''}` : ''),
+      h('div', { class: 'btns', style: 'margin-top:10px' },
+        h('button', { class: 'btn sm primary', onclick: () => { editScenarioId = sc.id; go('scenario'); } }, '✏️ Modifier'),
+        list.length < 4 && h('button', { class: 'btn sm', onclick: () => {
+          list.push({ id: uid(), name: sc.name + ' (copie)', salary: sc.salary, expenses: sc.expenses, over: JSON.parse(JSON.stringify(sc.over)) });
+          save(); refresh();
+        } }, 'Dupliquer'),
+        list.length > 1 && h('button', { class: 'btn sm danger', onclick: () => {
+          if (!confirm(`Supprimer le scénario « ${sc.name} » ?`)) return;
+          S.scenarios = list.filter(x => x !== sc); save(); refresh();
+        } }, 'Supprimer'))));
+  });
+  if (list.length < 4) out.push(h('button', { class: 'btn primary block', onclick: () => {
+    const b = historyBase();
+    const sc = { id: uid(), name: `Scénario ${list.length + 1}`, salary: b.inc, expenses: b.exp, over: {} };
+    list.push(sc); save(); editScenarioId = sc.id; go('scenario');
+  } }, '＋ Nouveau scénario'));
+  else out.push(h('p', { class: 'muted small', style: 'text-align:center' }, '4 scénarios maximum, pour que le graphique reste lisible.'));
+  out.push(h('p', { class: 'muted small', style: 'text-align:center' }, `Point de départ : ton patrimoine actuel (${fmt0(start)}). Projection indicative, ce n'est pas un conseil financier.`));
+  return out;
+}
+
+function scenarioEditor() {
+  const sc = scenarios().find(x => x.id === editScenarioId);
+  if (!sc) { goalsTab = 'scenarios'; tab = 'goals'; return goalsView(); }
+  const idx = scenarios().indexOf(sc);
+  const months = scMonths();
+  const cells = {}; // m -> {inc, exp, net, nw, row}
+  const yearHead = {};
+  const summary = h('div', { class: 'kpis' });
+
+  function update() {
+    const r = runScenario(sc);
+    for (const x of r) {
+      const c = cells[x.m]; if (!c) continue;
+      c.inc.placeholder = euroVal(sc.salary); c.exp.placeholder = euroVal(sc.expenses);
+      c.net.textContent = fmtSigned(x.net).replace(/,00/, '');
+      c.net.className = 'num small ' + (x.net >= 0 ? 'pos' : '');
+      c.nw.textContent = fmt0(x.nw);
+      c.row.style.background = x.edited ? 'color-mix(in srgb, var(--accent) 8%, transparent)' : '';
+    }
+    for (const [y, el] of Object.entries(yearHead)) {
+      const ys = r.filter(x => x.m.startsWith(y));
+      const net = ys.reduce((s, x) => s + x.net, 0);
+      el.textContent = `épargne ${fmtSigned(net).replace(/,00/, '')} · fin : ${fmt0(ys[ys.length - 1].nw)}`;
+    }
+    summary.innerHTML = '';
+    summary.append(
+      h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Patrimoine dans 5 ans'), h('div', { class: 'value num' }, fmt0(r[59].nw))),
+      h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Épargne totale sur 5 ans'), h('div', { class: 'value num ' + (r[59].nw >= netWorth(today()) ? 'pos' : '') }, fmtSigned(r.reduce((s, x) => s + x.net, 0)).replace(/,\d\d/, ''))));
+  }
+  const setOver = (m, key, raw) => {
+    const v = raw.trim() === '' ? null : parseAmount(raw.replace(/\s/g, ''));
+    if (raw.trim() !== '' && v == null) return;
+    const o = sc.over[m] || {};
+    if (v == null) delete o[key]; else o[key] = Math.abs(v);
+    if (o.inc == null && o.exp == null) delete sc.over[m]; else sc.over[m] = o;
+    save(); update();
+  };
+  const moneyInput = (value, onChange) => {
+    const inp = h('input', { type: 'text', inputmode: 'decimal', value: value == null ? '' : euroVal(value), style: 'min-height:38px;padding:6px 8px;font-size:15px;text-align:right' });
+    inp.addEventListener('change', () => onChange(inp.value));
+    return inp;
+  };
+  const name = h('input', { type: 'text', value: sc.name });
+  name.addEventListener('change', () => { sc.name = name.value.trim() || sc.name; save(); });
+  const baseInc = moneyInput(sc.salary, raw => { const v = parseAmount(raw.replace(/\s/g, '')); if (v != null) { sc.salary = Math.abs(v); save(); update(); } });
+  const baseExp = moneyInput(sc.expenses, raw => { const v = parseAmount(raw.replace(/\s/g, '')); if (v != null) { sc.expenses = Math.abs(v); save(); update(); } });
+
+  const years = [...new Set(months.map(m => m.slice(0, 4)))];
+  const yearBlocks = years.map((y, yi) => {
+    const ym = months.filter(m => m.startsWith(y));
+    const head = h('span', { class: 'muted small' });
+    yearHead[y] = head;
+    const allInc = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Salaire', style: 'min-height:38px;padding:6px 8px;font-size:15px' });
+    const allExp = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Dépenses', style: 'min-height:38px;padding:6px 8px;font-size:15px' });
+    const rows = ym.map(m => {
+      const o = sc.over[m] || {};
+      const inc = moneyInput(o.inc, raw => setOver(m, 'inc', raw));
+      const exp = moneyInput(o.exp, raw => setOver(m, 'exp', raw));
+      const net = h('span', { class: 'num small' }), nw = h('span', { class: 'muted small num' });
+      const row = h('div', { style: 'display:grid;grid-template-columns:62px 1fr 1fr 74px;gap:6px;align-items:center;padding:4px 4px;border-radius:8px' },
+        h('span', { class: 'small', style: 'text-transform:capitalize' }, monthShort(m)),
+        inc, exp, h('div', { style: 'text-align:right;line-height:1.15' }, net, h('br'), nw));
+      cells[m] = { inc, exp, net, nw, row };
+      return row;
+    });
+    return h('details', { class: 'card', open: yi === 0 },
+      h('summary', null, h('b', null, y), ' ', head),
+      h('div', { style: 'display:grid;grid-template-columns:1fr 1fr auto;gap:6px;margin:10px 0 4px;align-items:center' }, allInc, allExp,
+        h('button', { class: 'btn sm', onclick: () => {
+          const vi = allInc.value.trim() ? parseAmount(allInc.value.replace(/\s/g, '')) : null;
+          const ve = allExp.value.trim() ? parseAmount(allExp.value.replace(/\s/g, '')) : null;
+          if (vi == null && ve == null) { toast('Indique un salaire et/ou des dépenses pour toute l\'année.'); return; }
+          for (const m of ym) {
+            const o = sc.over[m] || {};
+            if (vi != null) { o.inc = Math.abs(vi); cells[m].inc.value = euroVal(o.inc); }
+            if (ve != null) { o.exp = Math.abs(ve); cells[m].exp.value = euroVal(o.exp); }
+            sc.over[m] = o;
+          }
+          allInc.value = ''; allExp.value = '';
+          save(); update(); toast(`Appliqué à ${ym.length} mois de ${y}`);
+        } }, 'Toute l\'année')),
+      h('div', { style: 'display:grid;grid-template-columns:62px 1fr 1fr 74px;gap:6px;padding:4px' },
+        h('span'), h('span', { class: 'muted small' }, 'Revenus'), h('span', { class: 'muted small' }, 'Dépenses'), h('span', { class: 'muted small', style: 'text-align:right' }, 'Épargne / total')),
+      rows);
+  });
+
+  const out = [
+    h('button', { class: 'btn sm', style: 'margin-top:4px', onclick: () => { goalsTab = 'scenarios'; go('goals'); } }, '‹ Retour aux scénarios'),
+    h('div', { class: 'card' },
+      h('div', { class: 'row', style: 'gap:8px' }, h('span', { class: 'dot', style: `background:${SC_COLORS[idx % 4]};width:14px;height:14px` }), h('label', { class: 'f grow', style: 'margin:0' }, name)),
+      h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px' },
+        h('label', { class: 'f', style: 'margin:0' }, h('span', null, 'Salaire / mois (€)'), baseInc),
+        h('label', { class: 'f', style: 'margin:0' }, h('span', null, 'Dépenses / mois (€)'), baseExp)),
+      h('p', { class: 'muted small', style: 'margin:8px 0 0' }, 'Valeurs « en gros » utilisées pour chaque mois. Modifie ensuite les mois ou les années qui changent (augmentation, congé, gros achat…) : laisse une case vide pour revenir à la valeur de base.')),
+    summary,
+    ...yearBlocks,
+    h('button', { class: 'btn block', style: 'margin-top:8px', onclick: () => {
+      if (!Object.keys(sc.over).length || !confirm('Effacer toutes les modifications mois par mois de ce scénario ?')) return;
+      sc.over = {}; save(); refresh();
+    } }, 'Effacer les modifications mois par mois'),
+  ];
+  update();
+  return out;
+}
+
 function goalsView() {
+  const seg = h('div', { class: 'seg', style: 'margin:4px 0 6px' },
+    [['goals', '🎯 Objectifs'], ['scenarios', '🧪 Scénarios']].map(([k, l]) => h('button', { class: goalsTab === k ? 'on' : '', onclick: () => { goalsTab = k; refresh(); } }, l)));
+  if (goalsTab === 'scenarios') return [seg, ...scenariosView()];
   const savings = S.goals.filter(g => g.type === 'saving');
   const caps = S.goals.filter(g => g.type === 'cap');
-  const out = [];
+  const out = [seg];
   out.push(h('div', { class: 'section-title' }, '🎯 Objectifs d\'épargne'));
   if (!savings.length) out.push(h('div', { class: 'card muted' }, 'Ex. « Fonds d\'urgence : 3 000 € sur le livret A d\'ici juin ».'));
   for (const g of savings) {
