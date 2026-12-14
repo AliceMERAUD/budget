@@ -53,6 +53,9 @@ Application de budget personnelle, **privée et chiffrée**, qui s'installe sur 
 - Si tu importes aussi le relevé de l'autre compte, la ligne correspondante est reconnue et **n'est pas comptée deux fois**.
 - Si l'autre côté avait déjà été enregistré comme simple revenu ou dépense, il est **fusionné** avec le virement.
 
+### Catégoriser après coup
+Dans **Mouvements**, le bouton **🏷️ Catégoriser** ouvre une page qui ne montre que les mouvements sans catégorie. Chaque choix fait disparaître la ligne, s'applique aux mouvements similaires et est retenu pour les prochains imports. Les suggestions de tes règles peuvent être appliquées en un geste.
+
 ### Doublons
 Les mouvements déjà enregistrés (relevé importé deux fois, même fichier sélectionné deux fois, saisie manuelle identique) sont signalés et décochés. À la saisie manuelle, l'appli te prévient aussi si un mouvement identique existe déjà.
 
@@ -63,7 +66,7 @@ Remplace les montants et les noms par des valeurs fictives et envoie ce texte : 
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.3.0` → `v1.3.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.4.0` → `v1.4.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 

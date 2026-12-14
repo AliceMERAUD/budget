@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -510,18 +510,19 @@ function render() {
   const app = $('#app');
   app.innerHTML = '';
   if (!S) { app.append(lockView()); return; }
-  const def = TABS.find(t => t[0] === tab);
+  const def = TABS.find(t => t[0] === tab) || ['categorize', '', '', 'Catégoriser'];
+  const navTab = tab === 'categorize' ? 'tx' : tab;
   app.append(h('header', { class: 'topbar' },
     h('h1', null, def[3]),
     h('button', { class: 'btn sm', onclick: lock, 'aria-label': 'Verrouiller', title: 'Verrouiller' }, '🔒')));
   const view = h('main', { class: 'view' });
   app.append(view);
-  const VIEWS = { home: homeView, tx: txView, import: importView, goals: goalsView, settings: settingsView };
+  const VIEWS = { home: homeView, tx: txView, categorize: categorizeView, import: importView, goals: goalsView, settings: settingsView };
   view.append(...[].concat(VIEWS[tab]()));
   app.append(h('nav', { class: 'nav' }, TABS.map(([id, ico, label]) =>
-    h('button', { class: tab === id ? 'active' : '', onclick: () => go(id), 'aria-current': tab === id ? 'page' : null },
+    h('button', { class: navTab === id ? 'active' : '', onclick: () => go(id), 'aria-current': navTab === id ? 'page' : null },
       h('span', { class: 'ico' }, ico), label))));
-  if (tab !== 'import' && tab !== 'settings') app.append(h('button', { class: 'fab', 'aria-label': 'Ajouter un mouvement', onclick: () => txForm() }, '+'));
+  if (!['import', 'settings', 'categorize'].includes(tab)) app.append(h('button', { class: 'fab', 'aria-label': 'Ajouter un mouvement', onclick: () => txForm() }, '+'));
 }
 function refresh() { const y = scrollY; render(); scrollTo(0, y); }
 
@@ -799,9 +800,105 @@ function txView() {
   }
   draw();
   const active = txFilter.acc || txFilter.cat || txFilter.month || txFilter.q;
-  return [filters,
+  const unc = uncategorized().length;
+  return [
+    unc > 0 && h('button', { class: 'btn primary block', style: 'margin-top:8px', onclick: () => { catLimit = 60; go('categorize'); } }, `🏷️ Catégoriser (${unc} à classer)`),
+    filters,
     active && h('button', { class: 'btn sm', onclick: () => { txFilter = { q: '', acc: '', cat: '', month: '' }; refresh(); } }, '✕ Effacer les filtres'),
     listBox];
+}
+
+/* =====================================================================
+ * Page « Catégoriser » (accessible depuis Mouvements)
+ * ===================================================================== */
+let catLimit = 60;
+/** Suggestion d'une règle, seulement si elle est valable pour ce mouvement. */
+function validSuggestion(t) {
+  const tg = suggest(t.label);
+  if (tg.startsWith('c:')) { const c = cat(tg.slice(2)); return c && c.kind === t.type ? tg : ''; }
+  if (tg.startsWith('t:')) { const a = acc(tg.slice(2)); return a && a.id !== t.accountId ? tg : ''; }
+  return '';
+}
+/** Classe un mouvement (catégorie ou virement). Renvoie une note pour l'utilisateur, ou ''. */
+function classify(t, target) {
+  if (target.startsWith('c:')) { t.categoryId = target.slice(2); return ''; }
+  if (!target.startsWith('t:')) return '';
+  const other = target.slice(2);
+  const out = t.type === 'expense';
+  Object.assign(t, out ? { type: 'transfer', toAccountId: other, categoryId: null }
+                       : { type: 'transfer', toAccountId: t.accountId, accountId: other, categoryId: null });
+  // Déjà compté dans un virement existant ? → on supprime ce doublon
+  const same = S.transactions.find(x => x !== t && x.type === 'transfer' && x.accountId === t.accountId && x.toAccountId === t.toAccountId
+    && x.amount === t.amount && daysApart(x.date, t.date) <= 4);
+  if (same) { S.transactions = S.transactions.filter(x => x !== t); return 'déjà compté dans un virement existant'; }
+  // L'autre côté existe en simple revenu/dépense sur l'autre compte ? → fusion
+  const cp = findCounterpart(other, out ? 'income' : 'expense', t.amount, t.date, [t.id]);
+  if (cp) { S.transactions = S.transactions.filter(x => x !== cp); t.importHash2 ||= cp.importHash || null; return `fusionné avec « ${cp.label || 'mouvement'} » sur ${acc(other).name}`; }
+  return '';
+}
+function classifyAndPropagate(t, target) {
+  const key = merchantKey(t.label), acc0 = t.accountId, type0 = t.type;
+  const notes = [classify(t, target)].filter(Boolean);
+  learnRule(t.label, target);
+  let n = 0;
+  if (key) for (const u of uncategorized()) {
+    if (u.accountId === acc0 && u.type === type0 && merchantKey(u.label) === key) {
+      const note = classify(u, target); if (note) notes.push(note); n++;
+    }
+  }
+  save();
+  toast(`✓ ${targetLabel(target)}` + (n ? ` · +${n} similaire${n > 1 ? 's' : ''}` : '') + (notes.length ? ` · ${notes[0]}` : ''), 3500);
+}
+
+function categorizeView() {
+  const list = uncategorized().sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0));
+  const out = [h('button', { class: 'btn sm', style: 'margin-top:4px', onclick: () => go('tx') }, '‹ Retour aux mouvements')];
+  if (!list.length) {
+    out.push(h('div', { class: 'empty' }, h('div', { class: 'big' }, '🎉'), h('b', null, 'Tout est catégorisé !'), h('br'), 'Tes indicateurs sont à jour.'),
+      h('button', { class: 'btn primary block', onclick: () => go('home') }, 'Voir le tableau de bord'));
+    return out;
+  }
+  const sugg = list.map(t => [t, validSuggestion(t)]).filter(x => x[1]);
+  out.push(h('div', { class: 'card' },
+    h('b', null, `${list.length} mouvement${list.length > 1 ? 's' : ''} à catégoriser`),
+    h('p', { class: 'muted small', style: 'margin:4px 0 0' }, 'Choisis une catégorie : la ligne disparaît et ton choix est retenu pour les mouvements similaires et les prochains imports.'),
+    sugg.length > 0 && h('button', { class: 'btn primary block', style: 'margin-top:10px', onclick: () => {
+      for (const [t, tg] of sugg) if (uncategorized().includes(t)) classify(t, tg);
+      save(); toast(`✨ ${sugg.length} suggestion${sugg.length > 1 ? 's' : ''} appliquée${sugg.length > 1 ? 's' : ''}`); refresh();
+    } }, `✨ Appliquer les ${sugg.length} suggestion${sugg.length > 1 ? 's' : ''}`)));
+
+  for (const t of list.slice(0, catLimit)) {
+    const a = acc(t.accountId);
+    const kind = t.type;
+    const s = h('select', null,
+      h('option', { value: '' }, '— Choisir une catégorie —'),
+      h('optgroup', { label: kind === 'income' ? 'Revenus' : 'Dépenses' },
+        S.categories.filter(c => c.kind === kind).sort(byName).map(c => h('option', { value: 'c:' + c.id }, `${c.emoji} ${c.name}`))),
+      S.accounts.length > 1 && h('optgroup', { label: 'Virement entre mes comptes' },
+        S.accounts.filter(x => x.id !== t.accountId).map(x => h('option', { value: 't:' + x.id }, `↔ ${kind === 'expense' ? 'vers' : 'depuis'} ${x.name}`))),
+      h('option', { value: '__new' }, '＋ Nouvelle catégorie…'));
+    s.addEventListener('change', () => {
+      let val = s.value;
+      if (!val) return;
+      if (val === '__new') {
+        const name = (prompt('Nom de la nouvelle catégorie :') || '').trim();
+        if (!name) { s.value = ''; return; }
+        const c = { id: uid(), name, emoji: kind === 'income' ? '💶' : '📦', kind, color: PALETTE[S.categories.length % 8] };
+        S.categories.push(c); val = 'c:' + c.id;
+      }
+      classifyAndPropagate(t, val); refresh();
+    });
+    const sg = validSuggestion(t);
+    out.push(h('div', { class: 'imp' },
+      h('div', { class: 'lbl', style: 'cursor:pointer', onclick: () => txForm(t) }, t.label || '(sans libellé)'),
+      h('div', { class: 'row between', style: 'margin-top:4px' },
+        h('span', { class: 'muted small' }, `${dayLabel(t.date)} · ${a ? a.name : '?'}`),
+        h('span', { class: 'amt num ' + (kind === 'income' ? 'pos' : '') }, fmtSigned(kind === 'income' ? t.amount : -t.amount))),
+      sg && h('button', { class: 'btn sm', style: 'margin-top:8px;width:100%', onclick: () => { classifyAndPropagate(t, sg); refresh(); } }, `✨ ${targetLabel(sg)} ?`),
+      s));
+  }
+  if (list.length > catLimit) out.push(h('button', { class: 'btn block', style: 'margin-top:12px', onclick: () => { catLimit += 100; refresh(); } }, `Afficher plus (${list.length - catLimit} restants)`));
+  return out;
 }
 
 function categorySelect(kind, selected) {
