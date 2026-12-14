@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.3.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -1341,6 +1341,9 @@ function importReview() {
   go2.textContent = `Importer ${toImport.length} mouvement${toImport.length > 1 ? 's' : ''}`;
   go2.disabled = !toImport.length;
   const after = () => { analyzeBatch(); refresh(); };
+  const onlyTodo = S.settings.importView === 'todo';
+  const isTodo = r => r.include && !r.pairedWith && !r.target;
+  const visible = r => !onlyTodo || isTodo(r);
 
   function targetSelect(r) {
     const kind = r.amount > 0 ? 'income' : 'expense';
@@ -1369,6 +1372,7 @@ function importReview() {
         if (o !== r && !o.target && o.accountId === r.accountId && merchantKey(o.label) === key && (o.amount > 0) === (r.amount > 0)) { o.target = val; o.touched = true; n++; }
       }
       if (n) toast(`Appliqué aussi à ${n} autre${n > 1 ? 's' : ''} ligne${n > 1 ? 's' : ''} similaire${n > 1 ? 's' : ''}`);
+      else if (onlyTodo && val) toast(`✓ Classé : ${targetLabel(val)}`);
       after();
     });
     return s;
@@ -1445,7 +1449,11 @@ function importReview() {
         h('p', { class: 'muted small' }, 'Utilise soit « Montant », soit « Débit » + « Crédit ».')));
     }
     if (!f.rows.length) out.push(h('div', { class: 'empty' }, h('div', { class: 'big' }, '🤔'), 'Aucun mouvement reconnu dans ce fichier. Ouvre « Texte extrait » : il montre ce que l\'appli a lu, utile pour l\'adapter à ta banque.'));
-    [...f.rows].sort((a, b) => a.date.localeCompare(b.date)).forEach(r => out.push(rowEl(r)));
+    const shown = [...f.rows].filter(visible).sort((a, b) => a.date.localeCompare(b.date));
+    shown.forEach(r => out.push(rowEl(r)));
+    const hidden = f.rows.length - shown.length;
+    if (f.rows.length && hidden) out.push(h('div', { class: 'muted small', style: 'text-align:center;margin:8px 0' },
+      shown.length ? `${hidden} ligne${hidden > 1 ? 's' : ''} déjà classée${hidden > 1 ? 's' : ''} ou ignorée${hidden > 1 ? 's' : ''} masquée${hidden > 1 ? 's' : ''}` : '✓ Tout est classé dans ce fichier'));
     if (f.raw) out.push(h('details', { class: 'card' }, h('summary', null, 'Texte extrait (diagnostic)'), h('pre', { class: 'raw' }, f.raw)));
     return out;
   }
@@ -1492,6 +1500,9 @@ function importReview() {
         h('button', { class: 'btn sm', onclick: () => { allRows().forEach(r => { r.include = true; r.touched = true; }); after(); } }, 'Tout cocher'),
         h('button', { class: 'btn sm', onclick: () => { allRows().forEach(r => { r.include = false; r.touched = true; }); after(); } }, 'Tout décocher'),
         h('button', { class: 'btn sm', onclick: async () => handleImportFiles(await pickFiles('.pdf,.csv,.ofx,.qfx,.txt,application/pdf,text/csv')) }, '＋ Fichiers'))),
+    h('div', { class: 'seg', style: 'margin-top:12px' },
+      [['all', `Tout voir (${rows.length})`], ['todo', `À classer (${rows.filter(isTodo).length})`]].map(([k, l]) =>
+        h('button', { class: (S.settings.importView || 'all') === k ? 'on' : '', onclick: () => { S.settings.importView = k; save(); refresh(); } }, l))),
     ...P.files.flatMap(fileSection),
   ];
   if (rows.length) out.push(h('div', { class: 'sticky-actions' }, go2));
