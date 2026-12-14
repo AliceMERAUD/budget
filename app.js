@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.11.0';
+const APP_VERSION = '1.12.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -511,19 +511,19 @@ function render() {
   const app = $('#app');
   app.innerHTML = '';
   if (!S) { app.append(lockView()); return; }
-  const def = TABS.find(t => t[0] === tab) || { categorize: ['', '', '', 'Catégoriser'], forecast: ['', '', '', 'Prévisions'], scenario: ['', '', '', 'Scénario'] }[tab];
-  const navTab = { categorize: 'tx', forecast: 'home', scenario: 'goals' }[tab] || tab;
+  const def = TABS.find(t => t[0] === tab) || { categorize: ['', '', '', 'Catégoriser'], forecast: ['', '', '', 'Prévisions'], scenario: ['', '', '', 'Scénario'], subs: ['', '', '', 'Mes abonnements'] }[tab];
+  const navTab = { categorize: 'tx', forecast: 'home', scenario: 'goals', subs: 'home' }[tab] || tab;
   app.append(h('header', { class: 'topbar' },
     h('h1', null, def[3]),
     h('button', { class: 'btn sm', onclick: lock, 'aria-label': 'Verrouiller', title: 'Verrouiller' }, '🔒')));
   const view = h('main', { class: 'view' });
   app.append(view);
-  const VIEWS = { home: homeView, tx: txView, categorize: categorizeView, forecast: forecastView, scenario: scenarioEditor, import: importView, goals: goalsView, settings: settingsView };
-  view.append(...[].concat(VIEWS[tab]()));
+  const VIEWS = { home: homeView, tx: txView, categorize: categorizeView, forecast: forecastView, scenario: scenarioEditor, subs: subsView, import: importView, goals: goalsView, settings: settingsView };
+  view.append(...[].concat(VIEWS[tab]()).flat(Infinity).filter(x => x != null && x !== false && x !== ''));
   app.append(h('nav', { class: 'nav' }, TABS.map(([id, ico, label]) =>
     h('button', { class: navTab === id ? 'active' : '', onclick: () => go(id), 'aria-current': navTab === id ? 'page' : null },
       h('span', { class: 'ico' }, ico), label))));
-  if (!['import', 'settings', 'categorize', 'forecast', 'scenario'].includes(tab)) app.append(h('button', { class: 'fab', 'aria-label': 'Ajouter un mouvement', onclick: () => txForm() }, '+'));
+  if (!['import', 'settings', 'categorize', 'forecast', 'scenario', 'subs'].includes(tab)) app.append(h('button', { class: 'fab', 'aria-label': 'Ajouter un mouvement', onclick: () => txForm() }, '+'));
 }
 function refresh() { const y = scrollY; render(); scrollTo(0, y); }
 
@@ -731,6 +731,14 @@ function fraudScan() {
         && !recurring.some(r => r.key === k && r.accountId === t.accountId && daysApart(now, r.first) <= 60)) add({ id: 'sepa|' + t.accountId + '|' + k, level: 'warning', icon: '🏛️', title: 'Nouvel organisme qui prélève',
       text: `${t.label} : ${fmt(t.amount)} le ${new Date(t.date + 'T12:00').toLocaleDateString('fr-FR')}. Premier prélèvement de cet organisme sur tes comptes.`, tx: t, q: k });
   }
+  for (const r of recurring) {
+    const st = (S.subs || {})[r.id];
+    if (st && st.status === 'cancelled' && r.last > st.at) {
+      const t = r.txs[r.txs.length - 1];
+      add({ id: 'still|' + r.id + '|' + r.last, level: 'critical', icon: '🚫', title: 'Encore prélevé après résiliation',
+        text: `${r.label} : ${fmt(r.amount)} le ${new Date(r.last + 'T12:00').toLocaleDateString('fr-FR')}, alors que tu l'as marqué résilié le ${new Date(st.at + 'T12:00').toLocaleDateString('fr-FR')}. Contacte l'organisme, puis ta banque pour faire rembourser.`, tx: t, q: r.key });
+    }
+  }
   alerts.sort((a, b) => (a.level === 'critical' ? 0 : 1) - (b.level === 'critical' ? 0 : 1) || b.tx.date.localeCompare(a.tx.date));
   return { recurring, alerts };
 }
@@ -767,10 +775,10 @@ function fraudCard() {
         h('button', { class: 'btn sm', style: 'flex:1.3;padding:7px 4px', onclick: () => fraudHelp() }, 'Pas moi ?')))),
     alerts.length > 3 && h('button', { class: 'btn sm block', style: 'width:100%', onclick: () => { showAllAlerts = !showAllAlerts; refresh(); } },
       showAllAlerts ? 'Réduire' : `Voir les ${alerts.length - 3} autre${alerts.length - 3 > 1 ? 's' : ''} alerte${alerts.length - 3 > 1 ? 's' : ''}`),
-    h('div', { class: 'row between', style: 'margin-top:10px;cursor:pointer', onclick: () => recurringSheet(recurring) },
-      h('div', null, h('div', null, `🔁 ${active.length} prélèvement${active.length > 1 ? 's' : ''} régulier${active.length > 1 ? 's' : ''}`),
-        h('div', { class: 'muted small' }, active.length ? `${fmt0(monthly)} par mois · ${fmt0(monthly * 12)} par an` : 'détectés automatiquement au fil des imports')),
-      h('span', { class: 'muted' }, 'Détail ›')));
+    h('button', { class: 'btn block', style: 'margin-top:10px;text-align:left;display:flex;justify-content:space-between;align-items:center', onclick: () => go('subs') },
+      h('div', null, h('div', null, `📋 Mes abonnements (${active.length})`),
+        h('div', { class: 'muted small', style: 'font-weight:400' }, active.length ? `${fmt0(monthly)} par mois · ${fmt0(monthly * 12)} par an` + (active.filter(r => subOf(r)?.status === 'tocancel').length ? ` · ${active.filter(r => subOf(r)?.status === 'tocancel').length} à résilier` : '') : 'détectés automatiquement au fil des imports')),
+      h('span', { class: 'muted' }, '›')));
 }
 
 function recurringSheet(recurring) {
@@ -911,8 +919,9 @@ function simulate(f, prudent = false) {
   for (let i = 1; i <= 60; i++) {
     const ym = addMonths(start, i);
     const y = Math.floor((i - 1) / 12);
-    const inc = f.salary * Math.pow(1 + (prudent ? 0 : f.raise) / 100, y) + f.other;
-    const exp = f.expenses * (prudent ? 1.1 : 1) * Math.pow(1 + f.inflation / 100, y);
+    const yv = (f.years || {})[ym.slice(0, 4)] || {};
+    const inc = (yv.inc ?? f.salary * Math.pow(1 + (prudent ? 0 : f.raise) / 100, y)) + f.other;
+    const exp = (yv.exp ?? f.expenses * Math.pow(1 + f.inflation / 100, y)) * (prudent ? 1.1 : 1);
     const it = nw > 0 ? nw * (f.yield / (prudent ? 2 : 1)) / 100 / 12 : 0;
     const ev = f.events.filter(e => e.month === ym).reduce((s, e) => s + e.amount, 0);
     nw += it + inc - exp + ev;
@@ -988,13 +997,49 @@ function forecastView() {
   const evMonth = h('input', { type: 'month', value: addMonths(monthOf(today()), 12) });
   const evType = h('select', null, h('option', { value: '-1' }, 'Dépense'), h('option', { value: '1' }, 'Rentrée d\'argent'));
 
+  // Année par année : remplace le calcul automatique (augmentation / inflation) pour l'année choisie
+  f.years ||= {};
+  const fyMonths = Array.from({ length: 60 }, (_, i) => addMonths(monthOf(today()), i + 1));
+  const fyYears = [...new Set(fyMonths.map(m => m.slice(0, 4)))];
+  const yearAuto = y => {
+    const i = fyMonths.findIndex(m => m.startsWith(y)) + 1, k = Math.floor((i - 1) / 12);
+    return { inc: f.salary * Math.pow(1 + f.raise / 100, k), exp: f.expenses * Math.pow(1 + f.inflation / 100, k) };
+  };
+  const yCells = {};
+  const yearInput = (y, key) => {
+    const cur = (f.years[y] || {})[key];
+    const inp = h('input', { type: 'text', inputmode: 'decimal', value: cur == null ? '' : euroVal(cur), style: 'min-height:38px;padding:6px 8px;font-size:15px;text-align:right' });
+    inp.addEventListener('change', () => {
+      const raw = inp.value.trim();
+      const v = raw === '' ? null : parseAmount(raw.replace(/\s/g, ''));
+      if (raw !== '' && v == null) return;
+      const o = f.years[y] || {};
+      if (v == null) delete o[key]; else { o[key] = Math.abs(v); inp.value = euroVal(o[key]); }
+      if (o.inc == null && o.exp == null) delete f.years[y]; else f.years[y] = o;
+      save(); drawResults();
+    });
+    return inp;
+  };
+  const yearTable = h('div', null,
+    h('div', { class: 'section-title', style: 'margin-top:14px' }, '📅 Année par année (optionnel)'),
+    h('p', { class: 'muted small', style: 'margin:0 0 6px' }, 'Salaire et dépenses par mois pour une année précise (ex. alternance puis embauche, vie chez tes parents puis loyer). Case vide = calcul automatique avec l\'augmentation et l\'inflation.'),
+    h('div', { style: 'display:grid;grid-template-columns:48px 1fr 1fr;gap:6px;padding-bottom:4px' }, h('span'), h('span', { class: 'muted small' }, 'Salaire / mois'), h('span', { class: 'muted small' }, 'Dépenses / mois')),
+    fyYears.map(y => {
+      const inc = yearInput(y, 'inc'), exp = yearInput(y, 'exp');
+      yCells[y] = { inc, exp };
+      return h('div', { style: 'display:grid;grid-template-columns:48px 1fr 1fr;gap:6px;align-items:center;padding:3px 0' }, h('b', null, y), inc, exp);
+    }));
+
   function drawResults() {
+    for (const y of fyYears) { const a = yearAuto(y); yCells[y].inc.placeholder = euroVal(Math.round(a.inc / 100) * 100); yCells[y].exp.placeholder = euroVal(Math.round(a.exp / 100) * 100); }
     results.innerHTML = '';
     const start = netWorth(today());
     const main = simulate(f), safe = simulate(f, true);
     const at = (r, i) => r.pts[i - 1].v;
-    const monthlySave = f.salary + f.other - f.expenses;
-    const rate = f.salary + f.other > 0 ? monthlySave / (f.salary + f.other) : null;
+    const y1 = (f.years || {})[fyMonths[0].slice(0, 4)] || {};
+    const inc1 = (y1.inc ?? f.salary) + f.other, exp1 = y1.exp ?? f.expenses;
+    const monthlySave = inc1 - exp1;
+    const rate = inc1 > 0 ? monthlySave / inc1 : null;
     results.append(...[
       h('div', { class: 'kpi hero', style: 'margin-top:12px' },
         h('div', { class: 'label' }, `Patrimoine estimé en ${monthLabel(main.pts[59].m)}`),
@@ -1039,9 +1084,10 @@ function forecastView() {
         `D'après tes ${base.n} derniers mois : revenu médian ${fmt0(base.inc)}, dépenses médianes ${fmt0(base.exp)}. `,
         h('a', { href: '#', onclick: e => { e.preventDefault(); f.salary = base.inc; f.other = 0; f.expenses = base.exp; save(); refresh(); } }, 'Reprendre ces valeurs')),
       h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:0 10px' },
-        euro('salary', 'Salaire net / mois (€)'), percent('raise', 'Augmentation / an (%)'),
-        euro('expenses', 'Dépenses / mois (€)'), percent('inflation', 'Hausse des dépenses / an (%)'),
+        euro('salary', 'Salaire net / mois aujourd\'hui (€)'), percent('raise', 'Augmentation / an (%)'),
+        euro('expenses', 'Dépenses / mois aujourd\'hui (€)'), percent('inflation', 'Hausse des dépenses / an (%)'),
         euro('other', 'Autres revenus / mois (€)'), percent('yield', 'Rendement épargne / an (%)')),
+      yearTable,
       h('div', { class: 'section-title', style: 'margin-top:14px' }, 'Grosses dépenses ou rentrées prévues'),
       evList,
       h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px' },
@@ -1069,6 +1115,61 @@ function forecastCard() {
       h('div', null, h('h2', { style: 'margin:0' }, '📈 Prévision à 5 ans'),
         h('div', { class: 'muted small' }, `Patrimoine estimé en ${monthLabel(r.pts[59].m)}`)),
       h('div', { style: 'text-align:right' }, h('div', { class: 'num', style: 'font-size:20px;font-weight:700' }, fmt0(v)), h('div', { class: 'muted small' }, 'Ajuster ›'))));
+}
+
+/* =====================================================================
+ * Mes abonnements : liste des prélèvements réguliers, à garder / résilier
+ * ===================================================================== */
+const SUB_STATUS = {
+  keep: { label: '✓ Je garde', short: 'Gardé' },
+  tocancel: { label: '✂️ À résilier', short: 'À résilier' },
+  cancelled: { label: '🚫 Résilié', short: 'Résilié' },
+};
+const subOf = r => (S.subs || {})[r.id] || null;
+function setSub(r, status) {
+  S.subs ||= {};
+  const cur = S.subs[r.id];
+  if (cur && cur.status === status) delete S.subs[r.id];
+  else S.subs[r.id] = { status, at: today() };
+  save(); refresh();
+  if (S.subs[r.id] && status === 'cancelled') toast('🚫 Noté comme résilié : tu seras alertée si un nouveau prélèvement arrive.', 4000);
+}
+function subsView() {
+  const { recurring } = fraudScan();
+  const active = recurring.filter(r => r.active), stopped = recurring.filter(r => !r.active);
+  const monthly = active.reduce((s, r) => s + r.monthly, 0);
+  const toCancel = active.filter(r => subOf(r)?.status === 'tocancel');
+  const unchecked = active.filter(r => !subOf(r));
+  const card = r => {
+    const c = cat(r.categoryId), a = acc(r.accountId), st = subOf(r);
+    const stillCharged = st?.status === 'cancelled' && r.last > st.at;
+    return h('div', { class: 'card', style: stillCharged ? 'border-left:4px solid var(--critical)' : (st?.status === 'tocancel' ? 'border-left:4px solid var(--warning)' : null) },
+      h('div', { class: 'row', style: 'gap:12px' },
+        h('div', { class: 'emoji' }, c ? c.emoji : '🔁'),
+        h('div', { class: 'grow' }, h('div', { class: 'ellipsis', style: 'font-weight:600' }, r.label),
+          h('div', { class: 'muted small' }, `${r.period.label} · ${a ? a.name : ''} · depuis ${new Date(r.first + 'T12:00').toLocaleDateString('fr-FR', { month: 'short', year: 'numeric' })}`)),
+        h('div', { style: 'text-align:right' }, h('div', { class: 'num', style: 'font-weight:700' }, fmt(r.amount)), h('div', { class: 'muted small' }, `${fmt0(r.monthly * 12)}/an`))),
+      h('div', { class: 'muted small', style: 'margin-top:6px' },
+        r.active ? `Dernier prélèvement le ${new Date(r.last + 'T12:00').toLocaleDateString('fr-FR')} · prochain vers le ${new Date(r.next + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}`
+          : `Dernier prélèvement le ${new Date(r.last + 'T12:00').toLocaleDateString('fr-FR')}`,
+        r.amount > r.base * 1.1 ? ` · ⚠️ en hausse (avant ${fmt(Math.round(r.base))})` : ''),
+      stillCharged && h('div', { style: 'margin-top:6px' }, statusChip('critical', `Encore prélevé le ${new Date(r.last + 'T12:00').toLocaleDateString('fr-FR')} alors que tu l'as résilié le ${new Date(st.at + 'T12:00').toLocaleDateString('fr-FR')}`)),
+      h('div', { style: 'display:flex;gap:6px;margin-top:10px' }, Object.entries(SUB_STATUS).map(([k, v]) =>
+        h('button', { class: 'btn sm' + (st?.status === k ? ' primary' : ''), style: 'flex:1;padding:7px 2px;font-size:13px', onclick: () => setSub(r, k) }, v.label))),
+      h('button', { class: 'btn sm', style: 'margin-top:6px;width:100%', onclick: () => { txFilter = { q: r.key.split(' ')[0], acc: r.accountId, cat: '', month: '' }; go('tx'); } }, 'Voir les prélèvements'));
+  };
+  return [
+    h('button', { class: 'btn sm', style: 'margin-top:4px', onclick: () => go('home') }, '‹ Retour'),
+    h('div', { class: 'kpis' },
+      h('div', { class: 'kpi' }, h('div', { class: 'label' }, `${active.length} abonnement${active.length > 1 ? 's' : ''} actif${active.length > 1 ? 's' : ''}`), h('div', { class: 'value num' }, fmt0(monthly)), h('div', { class: 'sub' }, 'par mois')),
+      h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Par an'), h('div', { class: 'value num' }, fmt0(monthly * 12)), h('div', { class: 'sub' }, unchecked.length ? `${unchecked.length} à vérifier` : 'tous vérifiés ✓'))),
+    toCancel.length > 0 && h('div', { class: 'card', style: 'border-left:4px solid var(--warning)' },
+      statusChip('warning', `${toCancel.length} à résilier`),
+      h('div', { class: 'small', style: 'margin-top:4px' }, `En les résiliant, tu économiserais ${fmt0(toCancel.reduce((s, r) => s + r.monthly, 0) * 12)} par an. Une fois fait, marque-les « Résilié » : l'appli te préviendra s'ils sont encore prélevés.`)),
+    h('p', { class: 'muted small' }, 'Détectés automatiquement : même commerçant, montant stable, à intervalle régulier (il faut au moins 2 prélèvements). Passe-les en revue : est-ce que tu les utilises encore tous ?'),
+    active.length ? active.map(card) : h('div', { class: 'empty' }, h('div', { class: 'big' }, '🔁'), 'Aucun abonnement détecté pour l\'instant. Importe quelques mois de relevés pour qu\'ils apparaissent.'),
+    stopped.length > 0 && [h('div', { class: 'section-title' }, 'Semblent arrêtés'), stopped.map(card)],
+  ];
 }
 
 function homeView() {

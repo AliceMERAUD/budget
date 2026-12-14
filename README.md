@@ -71,6 +71,7 @@ Remplace les montants et les noms par des valeurs fictives et envoie ce texte : 
 Depuis le tableau de bord (carte « Prévision à 5 ans ») ou l'onglet Objectifs. Tu indiques ton salaire, son augmentation annuelle,
 tes dépenses, leur hausse annuelle (inflation), le rendement de ton épargne et tes grosses dépenses ou rentrées prévues
 (voiture, prime, travaux…). Les valeurs sont pré-remplies avec la médiane de tes 6 derniers mois.
+Le tableau **année par année** permet de fixer le salaire et les dépenses d'une année précise (alternance puis embauche, etc.).
 Tu obtiens le patrimoine estimé à 1, 3 et 5 ans, un scénario prudent (pas d'augmentation, dépenses +10 %, rendement divisé par deux),
 le graphique mois par mois et la date estimée à laquelle chaque objectif d'épargne sera atteint.
 
@@ -96,12 +97,14 @@ Sur le tableau de bord, l'appli analyse tes mouvements (sur ton appareil uniquem
 | 💸 Virements fréquents à valider | Au moins 3 virements sortants non catégorisés vers le même bénéficiaire en 3 mois, sans montant ni rythme régulier |
 
 « ✓ Normal » fait disparaître l'alerte (pour les virements fréquents, « ✓ Valider » permet aussi de tous les classer d'un coup) ; « Pas moi ? » explique quoi faire (opposition, remboursement d'un prélèvement SEPA, signalement Perceval).
-La liste **🔁 Prélèvements réguliers** récapitule tous tes abonnements détectés, leur coût par mois et par an, et ceux qui semblent arrêtés.
+**📋 Mes abonnements** (bouton dans le bloc Anti-arnaque) liste tous les prélèvements réguliers détectés, leur coût par mois et par an,
+la date du prochain débit et ceux qui semblent arrêtés. Pour chacun : « ✓ Je garde », « ✂️ À résilier » (l'appli calcule l'économie
+annuelle) ou « 🚫 Résilié ». Si un abonnement marqué résilié est encore prélevé ensuite, une alerte rouge apparaît.
 
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.11.0` → `v1.11.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.12.0` → `v1.12.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 
