@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.12.0';
+const APP_VERSION = '1.13.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -663,29 +663,61 @@ function fraudScan() {
   }
 
   // 1) Prélèvements récurrents
+  //  - mensuels : même bénéficiaire, même jour du mois (±3 jours), au moins 2 mois d'affilée,
+  //    montant égal ou en augmentation d'un mois sur l'autre ;
+  //  - hebdomadaires / trimestriels / annuels : intervalle régulier et montant stable.
   const recurring = [];
+  const dom = d => +d.slice(8, 10);
+  const mIdx = d => +d.slice(0, 4) * 12 + +d.slice(5, 7);
+  const linked = (a, b) => {
+    const gap = daysApart(a.date, b.date);
+    if (gap < 26 || gap > 35) return false;
+    const da = dom(a.date), db = dom(b.date), md = mIdx(b.date) - mIdx(a.date);
+    if (md === 1) return Math.abs(da - db) <= 2 || (da >= 28 && db >= 28);
+    if (md === 2) return da >= 28 && db <= 2;   // fin de mois décalée au 1er
+    if (md === 0) return da <= 2 && db >= 28;
+    return false;
+  };
+  const pushRec = (g, txs, p) => {
+    const last = txs[txs.length - 1];
+    const prev = txs.slice(0, -1).map(t => t.amount);
+    const next = addDays(last.date, Math.round(p.days));
+    const catCount = new Map(); g.txs.forEach(t => t.categoryId && catCount.set(t.categoryId, (catCount.get(t.categoryId) || 0) + 1));
+    recurring.push({
+      id: 'rec|' + g.accountId + '|' + g.key, key: g.key, accountId: g.accountId, label: last.label, period: p,
+      count: txs.length, first: txs[0].date, last: last.date, next, active: now <= addDays(next, p.tol + 10),
+      amount: last.amount, base: median(prev.slice(-6)), monthly: Math.round(last.amount * 30.44 / p.days),
+      categoryId: [...catCount.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null, txs,
+    });
+  };
   for (const g of groups.values()) {
     const txs = g.txs.sort((a, b) => a.date.localeCompare(b.date));
     if (txs.length < 2) continue;
+    // Mensuel : la chaîne la plus récente de mois consécutifs
+    let chain = null;
+    for (let i = txs.length - 1; i >= 1 && !chain; i--) {
+      const c = [txs[i]];
+      let cur = txs[i];
+      for (let j = i - 1; j >= 0; j--) {
+        const p = txs[j];
+        if (linked(p, cur) && p.amount <= cur.amount) { c.unshift(p); cur = p; }
+        else if (daysApart(p.date, cur.date) > 35) break;
+      }
+      if (c.length >= 2) chain = c;
+    }
+    // Achats fréquents chez le même commerçant (courses…) : ce n'est pas un abonnement
+    if (chain && txs.filter(t => t.date >= chain[0].date && t.date <= chain[chain.length - 1].date).length > chain.length * 1.5) chain = null;
+    if (chain) { pushRec(g, chain, PERIODS[1]); continue; }
+    // Autres rythmes
     const gaps = txs.slice(1).map((t, i) => daysApart(t.date, txs[i].date));
-    const p = PERIODS.find(p => Math.abs(median(gaps) - p.days) <= p.tol);
+    const p = PERIODS.find(p => p !== PERIODS[1] && Math.abs(median(gaps) - p.days) <= p.tol);
     if (!p) continue;
     const fit = gaps.filter(d => Math.abs(d - p.days) <= p.tol).length / gaps.length;
     if (fit < 0.6) continue;
     const prev = txs.slice(0, -1).map(t => t.amount);
     const base = median(prev.slice(-6));
-    const stable = prev.slice(-6).every(a => Math.abs(a - base) <= base * 0.2);
-    if (!stable) continue;
-    const last = txs[txs.length - 1];
-    const next = addDays(last.date, Math.round(p.days));
-    const active = daysApart(now, next) <= p.tol + 10 || next >= now;
-    const catCount = new Map(); txs.forEach(t => t.categoryId && catCount.set(t.categoryId, (catCount.get(t.categoryId) || 0) + 1));
-    recurring.push({
-      id: 'rec|' + g.accountId + '|' + g.key, key: g.key, accountId: g.accountId, label: last.label, period: p,
-      count: txs.length, first: txs[0].date, last: last.date, next, active,
-      amount: last.amount, base, monthly: Math.round(last.amount * 30.44 / p.days),
-      categoryId: [...catCount.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null, txs,
-    });
+    if (!prev.slice(-6).every(a => Math.abs(a - base) <= base * 0.2)) continue;
+    pushRec(g, txs, p);
   }
   recurring.sort((a, b) => b.monthly - a.monthly);
 
@@ -1166,10 +1198,51 @@ function subsView() {
     toCancel.length > 0 && h('div', { class: 'card', style: 'border-left:4px solid var(--warning)' },
       statusChip('warning', `${toCancel.length} à résilier`),
       h('div', { class: 'small', style: 'margin-top:4px' }, `En les résiliant, tu économiserais ${fmt0(toCancel.reduce((s, r) => s + r.monthly, 0) * 12)} par an. Une fois fait, marque-les « Résilié » : l'appli te préviendra s'ils sont encore prélevés.`)),
-    h('p', { class: 'muted small' }, 'Détectés automatiquement : même commerçant, montant stable, à intervalle régulier (il faut au moins 2 prélèvements). Passe-les en revue : est-ce que tu les utilises encore tous ?'),
+    h('p', { class: 'muted small' }, 'Détectés automatiquement : dépenses chez le même bénéficiaire, au même jour du mois (à 2 jours près), au moins 2 mois d\'affilée, avec un montant égal ou en hausse. Passe-les en revue : est-ce que tu les utilises encore tous ?'),
     active.length ? active.map(card) : h('div', { class: 'empty' }, h('div', { class: 'big' }, '🔁'), 'Aucun abonnement détecté pour l\'instant. Importe quelques mois de relevés pour qu\'ils apparaissent.'),
     stopped.length > 0 && [h('div', { class: 'section-title' }, 'Semblent arrêtés'), stopped.map(card)],
   ];
+}
+
+/** Barres divergentes : revenus − dépenses de chaque mois (au-dessus de 0 = épargné, en dessous = déficit). */
+function diffChart(months) {
+  const data = months.map(m => { const st = monthStats(m); return { m, v: st.net, inc: st.inc, exp: st.exp }; });
+  const W = 360, H = 190, L = 50, R = 6, T = 10, B = 24;
+  const mx = Math.max(1, ...data.map(d => Math.abs(d.v)));
+  const step = niceStep(mx / 2);
+  const hi = Math.max(step, Math.ceil(Math.max(0, ...data.map(d => d.v)) / step) * step);
+  const lo = Math.min(0, Math.floor(Math.min(0, ...data.map(d => d.v)) / step) * step);
+  const y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const cw = (W - L - R) / data.length, bw = Math.max(4, Math.min(16, cw - 8));
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Différence revenus moins dépenses par mois"><g class="grid">`;
+  for (let v = lo; v <= hi + 1; v += step) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${esc(fmtAxis(v))}</text>`;
+  s += '</g>';
+  const cols = [];
+  data.forEach((d, i) => {
+    const cx = L + i * cw + cw / 2, x0 = cx - bw / 2;
+    s += `<rect class="hl" data-i="${i}" x="${L + i * cw + 1}" y="${T}" width="${cw - 2}" height="${H - T - B}" rx="6" style="fill:var(--surface-2)" opacity="0"/>`;
+    if (d.v > 0) s += `<path d="${barPath(x0, y(d.v), bw, y(0), 4)}" style="fill:#00b894"/>`;
+    else if (d.v < 0) { const top = y(0), bot = y(d.v), r = Math.min(4, bw / 2, bot - top); s += `<path d="M${x0},${top}V${bot - r}Q${x0},${bot} ${x0 + r},${bot}H${x0 + bw - r}Q${x0 + bw},${bot} ${x0 + bw},${bot - r}V${top}Z" style="fill:var(--critical)"/>`; }
+    if (cw > 22 || i % 2 === (data.length - 1) % 2) s += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${esc(monthShort(d.m))}</text>`;
+    cols.push({ i, x0: L + i * cw, x1: L + (i + 1) * cw, cx, ty: Math.min(y(d.v), y(0)),
+      html: `<b>${esc(monthLabel(d.m))}</b><br>Revenus : ${esc(fmt0(d.inc))}<br>Dépenses : ${esc(fmt0(d.exp))}<br>Différence : <b>${esc(fmtSigned(d.v))}</b>` });
+  });
+  s += `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" style="stroke:var(--text-2);stroke-width:1"/></svg>`;
+  const wrap = h('div', { class: 'chart' });
+  wrap.innerHTML = s;
+  attachTip(wrap, wrap.firstChild, cols, W, H);
+  const withData = data.filter(d => d.inc || d.exp);
+  const total = withData.reduce((a, d) => a + d.v, 0);
+  const pos = withData.filter(d => d.v >= 0).length;
+  return h('div', null,
+    h('div', { class: 'legend' },
+      h('span', null, h('i', { style: 'background:#00b894' }), 'Épargné (revenus > dépenses)'),
+      h('span', null, h('i', { style: 'background:var(--critical)' }), 'Déficit')),
+    wrap,
+    withData.length > 0 && h('div', { class: 'kpis', style: 'margin:10px 0 0' },
+      h('div', { class: 'kpi', style: 'padding:10px 12px' }, h('div', { class: 'label' }, `Total sur ${withData.length} mois`), h('div', { class: 'value num ' + (total >= 0 ? 'pos' : ''), style: 'font-size:18px' }, fmtSigned(Math.round(total / 100) * 100).replace(/,00/, ''))),
+      h('div', { class: 'kpi', style: 'padding:10px 12px' }, h('div', { class: 'label' }, 'Mois dans le vert'), h('div', { class: 'value num', style: 'font-size:18px' }, `${pos} / ${withData.length}`),
+        h('div', { class: 'sub' }, 'moyenne ' + fmtSigned(Math.round(total / withData.length / 100) * 100).replace(/,00/, '') + '/mois'))));
 }
 
 function homeView() {
@@ -1198,7 +1271,7 @@ function homeView() {
   out.push(h('div', { class: 'kpis' },
     h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Revenus'), h('div', { class: 'value num pos' }, fmt0(st.inc))),
     h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Dépenses'), h('div', { class: 'value num' }, fmt0(st.exp))),
-    h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Reste (épargné)'), h('div', { class: 'value num ' + (st.net >= 0 ? 'pos' : '') }, fmtSigned(Math.round(st.net / 100) * 100).replace(/,00/, ''))),
+    h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Revenus − dépenses'), h('div', { class: 'value num ' + (st.net >= 0 ? 'pos' : '') }, fmtSigned(Math.round(st.net / 100) * 100).replace(/,00/, ''))),
     h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Taux d\'épargne'), h('div', { class: 'value num' }, st.rate == null ? '—' : pct(st.rate)),
       h('div', { class: 'sub' }, 'part des revenus gardée'))));
 
@@ -1229,6 +1302,7 @@ function homeView() {
   // Graphiques 12 mois
   const months = Array.from({ length: 12 }, (_, i) => addMonths(curMonth, i - 11));
   out.push(h('div', { class: 'card' }, h('h2', null, 'Revenus et dépenses ', h('span', { class: 'muted' }, '· 12 mois')), incomeExpenseChart(months)));
+  out.push(h('div', { class: 'card' }, h('h2', null, 'Différence revenus − dépenses ', h('span', { class: 'muted' }, '· 12 mois')), diffChart(months)));
   if (S.transactions.length) out.push(forecastCard());
   out.push(h('div', { class: 'card' }, h('h2', null, 'Évolution du patrimoine ', h('span', { class: 'muted' }, '· 12 mois')),
     lineChart(months.map(m => ({ m, v: netWorth(m === monthOf(today()) ? today() : lastDay(m)) })), 'Évolution du patrimoine')));

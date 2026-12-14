@@ -10,7 +10,7 @@ Application de budget personnelle, **privée et chiffrée**, qui s'installe sur 
 - Scénarios comparés sur 5 ans, modifiables mois par mois
 - Prévisions sur 5 ans (salaire, dépenses, inflation, événements prévus, scénario prudent)
 - Anti-arnaque : abonnements détectés, doubles débits, hausses de prix, petits débits suspects
-- Indicateurs : patrimoine, revenus/dépenses, taux d’épargne, dépenses par catégorie, revenus par source (réguliers/ponctuels), évolution sur 12 mois
+- Indicateurs : patrimoine, revenus/dépenses, différence revenus − dépenses sur 12 mois, taux d’épargne, dépenses par catégorie, revenus par source (réguliers/ponctuels), évolution sur 12 mois
 
 ## 🔐 Sécurité
 
@@ -97,14 +97,15 @@ Sur le tableau de bord, l'appli analyse tes mouvements (sur ton appareil uniquem
 | 💸 Virements fréquents à valider | Au moins 3 virements sortants non catégorisés vers le même bénéficiaire en 3 mois, sans montant ni rythme régulier |
 
 « ✓ Normal » fait disparaître l'alerte (pour les virements fréquents, « ✓ Valider » permet aussi de tous les classer d'un coup) ; « Pas moi ? » explique quoi faire (opposition, remboursement d'un prélèvement SEPA, signalement Perceval).
-**📋 Mes abonnements** (bouton dans le bloc Anti-arnaque) liste tous les prélèvements réguliers détectés, leur coût par mois et par an,
+**📋 Mes abonnements** (bouton dans le bloc Anti-arnaque) liste les dépenses chez un même bénéficiaire, au même jour du mois
+(à 2 jours près), au moins 2 mois d'affilée, avec un montant égal ou en hausse (les achats fréquents type courses sont exclus), leur coût par mois et par an,
 la date du prochain débit et ceux qui semblent arrêtés. Pour chacun : « ✓ Je garde », « ✂️ À résilier » (l'appli calcule l'économie
 annuelle) ou « 🚫 Résilié ». Si un abonnement marqué résilié est encore prélevé ensuite, une alerte rouge apparaît.
 
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.12.0` → `v1.12.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.13.0` → `v1.13.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 
