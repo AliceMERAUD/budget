@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -634,6 +634,161 @@ function lineChart(points, label) {
 /* =====================================================================
  * Accueil : KPI
  * ===================================================================== */
+/* =====================================================================
+ * Anti-arnaque : prélèvements récurrents et mouvements suspects
+ * (analyse 100 % locale, à partir de tes mouvements)
+ * ===================================================================== */
+const PERIODS = [
+  { days: 7, tol: 2, label: 'chaque semaine', short: '/sem.' },
+  { days: 30.44, tol: 5, label: 'chaque mois', short: '/mois' },
+  { days: 91.3, tol: 10, label: 'chaque trimestre', short: '/trim.' },
+  { days: 365.25, tol: 20, label: 'chaque année', short: '/an' },
+];
+const median = a => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+function fraudScan() {
+  const now = today();
+  const ok = new Set(S.settings.okAlerts || []);
+  const groups = new Map();
+  const firstSeen = new Map(); // première apparition d'un commerçant (tous comptes)
+  for (const t of S.transactions) {
+    if (t.type !== 'expense') continue;
+    const k = merchantKey(t.label);
+    if (!k) continue;
+    const gk = t.accountId + '|' + k;
+    if (!groups.has(gk)) groups.set(gk, { key: k, accountId: t.accountId, txs: [] });
+    groups.get(gk).txs.push(t);
+    if (!firstSeen.has(k) || t.date < firstSeen.get(k)) firstSeen.set(k, t.date);
+  }
+
+  // 1) Prélèvements récurrents
+  const recurring = [];
+  for (const g of groups.values()) {
+    const txs = g.txs.sort((a, b) => a.date.localeCompare(b.date));
+    if (txs.length < 2) continue;
+    const gaps = txs.slice(1).map((t, i) => daysApart(t.date, txs[i].date));
+    const p = PERIODS.find(p => Math.abs(median(gaps) - p.days) <= p.tol);
+    if (!p) continue;
+    const fit = gaps.filter(d => Math.abs(d - p.days) <= p.tol).length / gaps.length;
+    if (fit < 0.6) continue;
+    const prev = txs.slice(0, -1).map(t => t.amount);
+    const base = median(prev.slice(-6));
+    const stable = prev.slice(-6).every(a => Math.abs(a - base) <= base * 0.2);
+    if (!stable) continue;
+    const last = txs[txs.length - 1];
+    const next = addDays(last.date, Math.round(p.days));
+    const active = daysApart(now, next) <= p.tol + 10 || next >= now;
+    const catCount = new Map(); txs.forEach(t => t.categoryId && catCount.set(t.categoryId, (catCount.get(t.categoryId) || 0) + 1));
+    recurring.push({
+      id: 'rec|' + g.accountId + '|' + g.key, key: g.key, accountId: g.accountId, label: last.label, period: p,
+      count: txs.length, first: txs[0].date, last: last.date, next, active,
+      amount: last.amount, base, monthly: Math.round(last.amount * 30.44 / p.days),
+      categoryId: [...catCount.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null, txs,
+    });
+  }
+  recurring.sort((a, b) => b.monthly - a.monthly);
+
+  // 2) Alertes
+  const alerts = [];
+  const add = a => { if (!ok.has(a.id)) alerts.push(a); };
+  const recent = d => daysApart(now, d) <= 90 && d <= now;
+  for (const r of recurring) {
+    if (!r.active) continue;
+    if (daysApart(now, r.first) <= 60) add({ id: 'new|' + r.accountId + '|' + r.key, level: 'warning', icon: '🆕', title: 'Nouveau prélèvement régulier',
+      text: `${r.label} : ${fmt(r.amount)} ${r.period.label} depuis le ${new Date(r.first + 'T12:00').toLocaleDateString('fr-FR')}. Tu l'as bien souscrit ?`, tx: r.txs[r.txs.length - 1], q: r.key });
+    if (r.amount > r.base * 1.1 && r.amount - r.base >= 100 && recent(r.last)) add({ id: 'hike|' + r.accountId + '|' + r.key + '|' + r.last, level: 'warning', icon: '📈', title: 'Hausse de prix',
+      text: `${r.label} : ${fmt(r.amount)} au lieu de ${fmt(Math.round(r.base))} habituellement (+${pct((r.amount - r.base) / r.base)}).`, tx: r.txs[r.txs.length - 1], q: r.key });
+  }
+  for (const g of groups.values()) {
+    const txs = g.txs.filter(t => recent(t.date));
+    for (let i = 0; i < txs.length; i++) for (let j = i + 1; j < txs.length; j++) {
+      const a = txs[i], b = txs[j];
+      if (a.amount === b.amount && a.amount >= 500 && daysApart(a.date, b.date) <= 2) add({ id: 'double|' + [a.id, b.id].sort().join('|'), level: 'critical', icon: '⧉', title: 'Débité deux fois ?',
+        text: `${a.label} : ${fmt(a.amount)} le ${new Date(a.date + 'T12:00').toLocaleDateString('fr-FR')} et le ${new Date(b.date + 'T12:00').toLocaleDateString('fr-FR')}.`, tx: b, q: g.key });
+    }
+  }
+  for (const t of S.transactions) {
+    if (t.type !== 'expense' || !recent(t.date)) continue;
+    const k = merchantKey(t.label);
+    const nl = norm(t.label);
+    const known = /FRAIS|COTIS|COMMISSION|INTERET|AGIOS|TENUE/.test(nl);
+    if (t.amount <= 100 && !known && (!k || (groups.get(t.accountId + '|' + k)?.txs.length || 0) <= 1)) add({ id: 'micro|' + t.id, level: 'warning', icon: '🔍', title: 'Petit débit inconnu',
+      text: `${t.label || 'Sans libellé'} : ${fmt(t.amount)}. Les fraudeurs testent souvent une carte avec un tout petit montant avant un gros achat.`, tx: t, q: k || '' });
+    if (/\bPRLV\b|PRELEVEMENT|PRELEVMT/.test(nl) && k && firstSeen.get(k) === t.date && daysApart(now, t.date) <= 45
+        && !recurring.some(r => r.key === k && r.accountId === t.accountId && daysApart(now, r.first) <= 60)) add({ id: 'sepa|' + t.accountId + '|' + k, level: 'warning', icon: '🏛️', title: 'Nouvel organisme qui prélève',
+      text: `${t.label} : ${fmt(t.amount)} le ${new Date(t.date + 'T12:00').toLocaleDateString('fr-FR')}. Premier prélèvement de cet organisme sur tes comptes.`, tx: t, q: k });
+  }
+  alerts.sort((a, b) => (a.level === 'critical' ? 0 : 1) - (b.level === 'critical' ? 0 : 1) || b.tx.date.localeCompare(a.tx.date));
+  return { recurring, alerts };
+}
+
+function dismissAlert(id) {
+  S.settings.okAlerts = [...new Set([...(S.settings.okAlerts || []), id])].slice(-500);
+  save(); refresh(); toast('✓ Marqué comme normal');
+}
+
+let showAllAlerts = false;
+function fraudCard() {
+  const { recurring, alerts } = fraudScan();
+  const active = recurring.filter(r => r.active);
+  const monthly = active.reduce((s, r) => s + r.monthly, 0);
+  const levelColor = { warning: 'var(--warning)', critical: 'var(--critical)' };
+  const shown = showAllAlerts ? alerts : alerts.slice(0, 3);
+  return h('div', { class: 'card' },
+    h('h2', null, '🛡️ Anti-arnaque'),
+    alerts.length
+      ? h('div', { class: 'muted small', style: 'margin:-4px 0 6px' }, `${alerts.length} point${alerts.length > 1 ? 's' : ''} à vérifier`)
+      : h('div', { style: 'margin-bottom:8px' }, statusChip('good', 'Rien de suspect détecté')),
+    shown.map(a => h('div', { style: `border-left:4px solid ${levelColor[a.level]};padding:8px 0 8px 12px;margin:8px 0;background:var(--surface-2);border-radius:0 10px 10px 0` },
+      h('div', { class: 'row between' },
+        h('b', { style: 'font-size:14.5px' }, `${a.icon} ${a.title}`),
+        h('span', { class: 'status', style: 'padding-right:10px;white-space:nowrap;flex:none' }, h('span', { class: 'dot', style: `background:${levelColor[a.level]}` }), a.level === 'critical' ? '✕ Urgent' : '! À vérifier')),
+      h('div', { class: 'small', style: 'margin:3px 10px 6px 0' }, a.text),
+      h('div', { style: 'display:flex;gap:6px;padding-right:10px' },
+        h('button', { class: 'btn sm', style: 'flex:1;padding:7px 4px', onclick: () => dismissAlert(a.id) }, '✓ Normal'),
+        h('button', { class: 'btn sm', style: 'flex:1;padding:7px 4px', onclick: () => txForm(a.tx) }, 'Voir'),
+        h('button', { class: 'btn sm', style: 'flex:1.3;padding:7px 4px', onclick: () => fraudHelp() }, 'Pas moi ?')))),
+    alerts.length > 3 && h('button', { class: 'btn sm block', style: 'width:100%', onclick: () => { showAllAlerts = !showAllAlerts; refresh(); } },
+      showAllAlerts ? 'Réduire' : `Voir les ${alerts.length - 3} autre${alerts.length - 3 > 1 ? 's' : ''} alerte${alerts.length - 3 > 1 ? 's' : ''}`),
+    h('div', { class: 'row between', style: 'margin-top:10px;cursor:pointer', onclick: () => recurringSheet(recurring) },
+      h('div', null, h('div', null, `🔁 ${active.length} prélèvement${active.length > 1 ? 's' : ''} régulier${active.length > 1 ? 's' : ''}`),
+        h('div', { class: 'muted small' }, active.length ? `${fmt0(monthly)} par mois · ${fmt0(monthly * 12)} par an` : 'détectés automatiquement au fil des imports')),
+      h('span', { class: 'muted' }, 'Détail ›')));
+}
+
+function recurringSheet(recurring) {
+  const active = recurring.filter(r => r.active), stopped = recurring.filter(r => !r.active);
+  const item = r => {
+    const c = cat(r.categoryId), a = acc(r.accountId);
+    return h('li', { onclick: () => { txFilter = { q: r.key.split(' ')[0], acc: r.accountId, cat: '', month: '' }; closeSheet(); go('tx'); } },
+      h('div', { class: 'emoji' }, c ? c.emoji : '🔁'),
+      h('div', { class: 'grow' },
+        h('div', { class: 'ellipsis' }, r.label),
+        h('div', { class: 'muted small ellipsis' }, `${r.period.label} · ${a ? a.name : ''} · ${r.active ? 'prochain vers le ' + new Date(r.next + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) : 'dernier le ' + new Date(r.last + 'T12:00').toLocaleDateString('fr-FR')}`)),
+      h('div', { style: 'text-align:right' }, h('div', { class: 'num', style: 'font-weight:600' }, fmt(r.amount)), h('div', { class: 'muted small num' }, r.period.short)));
+  };
+  const monthly = active.reduce((s, r) => s + r.monthly, 0);
+  openSheet('Prélèvements réguliers',
+    h('p', { class: 'muted small' }, 'Détectés automatiquement : même commerçant, montant stable, à intervalle régulier. Vérifie que tu les reconnais tous et que tu les utilises encore.'),
+    active.length ? [h('div', { class: 'kpis' },
+      h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Par mois'), h('div', { class: 'value num' }, fmt0(monthly))),
+      h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Par an'), h('div', { class: 'value num' }, fmt0(monthly * 12)))),
+      h('ul', { class: 'list' }, active.map(item))] : h('div', { class: 'empty' }, 'Aucun prélèvement régulier détecté pour l\'instant. Il en faut au moins deux occurrences.'),
+    stopped.length > 0 && [h('div', { class: 'section-title' }, 'Semblent arrêtés'), h('ul', { class: 'list' }, stopped.map(item))],
+    h('button', { class: 'btn block', style: 'margin-top:12px', onclick: closeSheet }, 'Fermer'));
+}
+
+function fraudHelp() {
+  openSheet('Tu ne reconnais pas ce débit ?',
+    h('ol', { style: 'padding-left:20px;line-height:1.6;margin:6px 0' },
+      h('li', null, h('b', null, 'Vérifie d\'abord'), ' : un proche qui utilise ta carte, un abonnement oublié, un nom de société différent du nom commercial (ex. une maison mère).'),
+      h('li', null, h('b', null, 'Paiement par carte inconnu'), ' : fais opposition sur ta carte tout de suite (appli de ta banque ou numéro au dos de la carte).'),
+      h('li', null, h('b', null, 'Prélèvement SEPA'), ' : demande le remboursement à ta banque. Pour un prélèvement que tu avais autorisé, c\'est possible pendant 8 semaines ; s\'il n\'a jamais été autorisé, jusqu\'à 13 mois.'),
+      h('li', null, h('b', null, 'Signale la fraude'), ' sur la plateforme officielle Perceval (service-public.fr) si ta carte a été utilisée à ton insu.')),
+    h('p', { class: 'muted small' }, 'Ces alertes sont des indices calculés à partir de tes mouvements, pas une certitude : en cas de doute, ta banque reste l\'interlocuteur de référence.'),
+    h('button', { class: 'btn primary block', onclick: closeSheet }, 'Compris'));
+}
+
 function homeView() {
   const st = monthStats(curMonth);
   const isCur = curMonth === monthOf(today());
@@ -663,6 +818,8 @@ function homeView() {
     h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Reste (épargné)'), h('div', { class: 'value num ' + (st.net >= 0 ? 'pos' : '') }, fmtSigned(Math.round(st.net / 100) * 100).replace(/,00/, ''))),
     h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Taux d\'épargne'), h('div', { class: 'value num' }, st.rate == null ? '—' : pct(st.rate)),
       h('div', { class: 'sub' }, 'part des revenus gardée'))));
+
+  if (S.transactions.length) out.push(fraudCard());
 
   const unc = uncategorized().length;
   if (unc) out.push(h('div', { class: 'card', style: 'cursor:pointer', onclick: () => { txFilter = { q: '', acc: '', cat: '__none', month: '' }; go('tx'); } },

@@ -7,6 +7,7 @@ Application de budget personnelle, **privée et chiffrée**, qui s'installe sur 
 - Virements entre comptes reconnus automatiquement, doublons détectés
 - Catégories personnalisables + règles automatiques qui apprennent de tes choix
 - Objectifs d'épargne (avec montant à mettre de côté par mois) et plafonds de dépenses mensuels
+- Anti-arnaque : abonnements détectés, doubles débits, hausses de prix, petits débits suspects
 - Indicateurs : patrimoine, revenus/dépenses, taux d'épargne, dépenses par catégorie, évolution sur 12 mois
 
 ## 🔐 Sécurité
@@ -63,10 +64,25 @@ Les mouvements déjà enregistrés (relevé importé deux fois, même fichier s�
 souvent plus fiable que le PDF. Sinon, en bas de l'écran de vérification, ouvre **Texte extrait (diagnostic)**.
 Remplace les montants et les noms par des valeurs fictives et envoie ce texte : le lecteur pourra être adapté à ta banque.
 
+## 🛡️ Anti-arnaque
+
+Sur le tableau de bord, l'appli analyse tes mouvements (sur ton appareil uniquement) et signale :
+
+| Alerte | Ce qui la déclenche |
+|---|---|
+| ⧉ Débité deux fois ? | Même commerçant, même montant (5 € ou plus), à 2 jours d'écart maximum |
+| 🆕 Nouveau prélèvement régulier | Un prélèvement récurrent apparu dans les 60 derniers jours |
+| 📈 Hausse de prix | Un abonnement qui augmente de plus de 10 % (et d'au moins 1 €) |
+| 🔍 Petit débit inconnu | Un débit de 1 € ou moins chez un commerçant jamais vu (test de carte volée) |
+| 🏛️ Nouvel organisme qui prélève | Premier prélèvement SEPA d'un organisme inconnu |
+
+« ✓ Normal » fait disparaître l'alerte ; « Pas moi ? » explique quoi faire (opposition, remboursement d'un prélèvement SEPA, signalement Perceval).
+La liste **🔁 Prélèvements réguliers** récapitule tous tes abonnements détectés, leur coût par mois et par an, et ceux qui semblent arrêtés.
+
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.4.0` → `v1.4.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.5.0` → `v1.5.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 
