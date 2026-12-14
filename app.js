@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.8.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -1844,9 +1844,43 @@ function importReview() {
 /* =====================================================================
  * Objectifs
  * ===================================================================== */
+/* Périmètre d'un objectif : null = tout (toutes catégories / tous comptes) */
+const goalAccs = g => g.accountIds !== undefined ? g.accountIds : (g.accountId ? [g.accountId] : null);
+const goalCats = g => g.categoryIds !== undefined ? g.categoryIds : (g.categoryId ? [g.categoryId] : null);
+const shortList = (arr, max = 3) => arr.length <= max ? arr.join(', ') : arr.slice(0, max - 1).join(', ') + ` +${arr.length - max + 1}`;
+const accsText = g => { const a = goalAccs(g); return !a ? 'Tous les comptes' : shortList(a.map(id => (acc(id) || {}).name || '?')); };
+const catsText = g => { const c = goalCats(g); return !c ? 'Toutes les dépenses' : shortList(c.map(id => { const x = cat(id); return x ? `${x.emoji} ${x.name}` : '?'; })); };
+function goalTitle(g) {
+  if (g.name) return g.name;
+  const c = goalCats(g);
+  return !c ? 'Toutes les dépenses' : catsText(g);
+}
+function capSpent(g, ym) {
+  const cats = goalCats(g), accs = goalAccs(g);
+  let s = 0;
+  for (const t of S.transactions) {
+    if (t.type !== 'expense' || monthOf(t.date) !== ym) continue;
+    if (cats && !cats.includes(t.categoryId)) continue;
+    if (accs && !accs.includes(t.accountId)) continue;
+    s += t.amount;
+  }
+  return s;
+}
 function goalProgress(g) {
-  const cur = g.accountId ? balanceOf(g.accountId) : netWorth();
+  const accs = goalAccs(g);
+  const cur = accs ? accs.reduce((s, id) => s + balanceOf(id), 0) : netWorth();
   return { cur, ratio: g.target > 0 ? Math.max(0, cur / g.target) : 0 };
+}
+/** Retire une catégorie ou un compte supprimé des objectifs ; supprime l'objectif s'il ne reste rien. */
+function pruneGoals(kind, id) {
+  S.goals = S.goals.filter(g => {
+    const list = kind === 'cat' ? (g.type === 'cap' ? goalCats(g) : null) : goalAccs(g);
+    if (!list || !list.includes(id)) return true;
+    const rest = list.filter(x => x !== id);
+    if (!rest.length) return false;
+    if (kind === 'cat') { g.categoryIds = rest; delete g.categoryId; } else { g.accountIds = rest; delete g.accountId; }
+    return true;
+  });
 }
 function monthsBetween(fromIso, toIso) {
   const a = new Date(fromIso + 'T12:00'), b = new Date(toIso + 'T12:00');
@@ -1858,14 +1892,16 @@ function statusChip(level, text) {
   return h('span', { class: 'status' }, h('span', { class: 'dot', style: `background:${c}` }), ic + ' ' + text);
 }
 function capRow(g, ym) {
-  const c = cat(g.categoryId);
-  const spent = monthStats(ym).byCat.get(g.categoryId) || 0;
+  const spent = capSpent(g, ym);
   const r = g.target > 0 ? spent / g.target : 0;
   const level = r > 1 ? 'critical' : r >= 0.8 ? 'warning' : 'good';
   const color = { good: 'var(--good)', warning: 'var(--warning)', critical: 'var(--critical)' }[level];
   const text = r > 1 ? `Dépassé de ${fmt0(spent - g.target)}` : `Reste ${fmt0(g.target - spent)}`;
+  const cats = goalCats(g), accs = goalAccs(g);
+  const scope = [(g.name || (cats && cats.length > 1)) ? catsText(g) : null, accs ? accsText(g) : null].filter(Boolean).join(' · ');
   return h('div', { style: 'margin:10px 0', onclick: () => goalForm(g) },
-    h('div', { class: 'row between' }, h('span', { class: 'ellipsis' }, c ? `${c.emoji} ${c.name}` : g.name), h('span', { class: 'num' }, h('b', null, fmt0(spent)), h('span', { class: 'muted' }, ' / ' + fmt0(g.target)))),
+    h('div', { class: 'row between' }, h('span', { class: 'ellipsis' }, goalTitle(g)), h('span', { class: 'num' }, h('b', null, fmt0(spent)), h('span', { class: 'muted' }, ' / ' + fmt0(g.target)))),
+    scope && h('div', { class: 'muted small ellipsis' }, scope),
     h('div', { class: 'bar' }, h('span', { style: `width:${Math.min(100, r * 100)}%;background:${color}` })),
     h('div', { class: 'row between', style: 'margin-top:4px' }, statusChip(level, text), h('span', { class: 'muted small' }, pct(r))));
 }
@@ -1884,19 +1920,19 @@ function goalsView() {
       plan = g.deadline < today() ? 'Échéance dépassée' : `Il reste ${m} mois → ${fmt0(Math.ceil((g.target - cur) / m / 100) * 100)} à mettre de côté par mois`;
     }
     out.push(h('div', { class: 'card', style: 'cursor:pointer', onclick: () => goalForm(g) },
-      h('div', { class: 'row between' }, h('b', null, `${g.emoji || '🎯'} ${g.name}`), h('span', { class: 'muted small' }, g.accountId ? (acc(g.accountId) || {}).name || '' : 'Tous les comptes')),
+      h('div', { class: 'row between', style: 'gap:10px' }, h('b', { class: 'ellipsis' }, `${g.emoji || '🎯'} ${g.name}`), h('span', { class: 'muted small ellipsis', style: 'max-width:50%' }, accsText(g))),
       h('div', { class: 'row between', style: 'margin-top:6px' }, h('span', { class: 'num' }, h('b', null, fmt0(cur)), h('span', { class: 'muted' }, ' / ' + fmt0(g.target))), h('b', { class: 'num' }, pct(Math.min(ratio, 1)))),
       h('div', { class: 'bar' }, h('span', { style: `width:${Math.min(100, ratio * 100)}%;background:${done ? 'var(--good)' : 'var(--accent)'}` })),
       h('div', { class: 'muted small', style: 'margin-top:6px' },
         done ? statusChip('good', 'Objectif atteint 🎉') : [g.deadline ? `Échéance : ${new Date(g.deadline + 'T12:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}` : 'Sans échéance', plan && h('div', null, plan)])));
   }
   out.push(h('div', { class: 'section-title' }, '🚦 Plafonds de dépenses mensuels'));
-  if (!caps.length) out.push(h('div', { class: 'card muted' }, 'Ex. « Restaurants : 150 € max par mois ».'));
+  if (!caps.length) out.push(h('div', { class: 'card muted' }, 'Ex. « Sorties (restaurants + loisirs) : 250 € max par mois », ou « Toutes mes dépenses : 1 800 € ».'));
   else {
     out.push(monthNav(refresh));
     out.push(h('div', { class: 'card' }, caps.map(g => {
       const hist = Array.from({ length: 6 }, (_, i) => addMonths(curMonth, -i - 1)).filter(m => S.transactions.some(t => monthOf(t.date) === m));
-      const ok = hist.filter(m => (monthStats(m).byCat.get(g.categoryId) || 0) <= g.target).length;
+      const ok = hist.filter(m => capSpent(g, m) <= g.target).length;
       return h('div', { style: 'cursor:pointer;border-bottom:1px solid var(--border);padding-bottom:6px' }, capRow(g, curMonth),
         hist.length ? h('div', { class: 'muted small', style: 'margin:-4px 0 6px' }, `Respecté ${ok} mois sur les ${hist.length} précédents`) : null);
     })));
@@ -1904,30 +1940,51 @@ function goalsView() {
   out.push(h('button', { class: 'btn primary block', style: 'margin-top:16px', onclick: () => goalForm() }, '＋ Nouvel objectif'));
   return out;
 }
+/** Sélection multiple en pastilles, avec une pastille « Tout ». */
+function multiChips(items, selected, allLabel) {
+  let sel = selected ? new Set(selected) : null;
+  const el = h('div', { style: 'display:flex;flex-wrap:wrap;gap:8px' });
+  function draw() {
+    el.innerHTML = '';
+    el.append(h('button', { type: 'button', class: 'chip' + (sel ? '' : ' on'), onclick: () => { sel = null; draw(); } }, allLabel));
+    items.forEach(([id, label]) => el.append(h('button', { type: 'button', class: 'chip' + (sel && sel.has(id) ? ' on' : ''), onclick: () => {
+      if (!sel) sel = new Set();
+      if (sel.has(id)) sel.delete(id); else sel.add(id);
+      if (!sel.size) sel = null;
+      draw();
+    } }, label)));
+  }
+  draw();
+  return { el, get: () => sel ? [...sel] : null };
+}
 function goalForm(g = null) {
   const isNew = !g;
   let type = g ? g.type : 'saving';
   const seg = h('div', { class: 'seg' });
   const body = h('div');
   const name = h('input', { type: 'text', placeholder: 'Ex. Fonds d\'urgence', value: g && g.type === 'saving' ? g.name : '' });
+  const capName = h('input', { type: 'text', placeholder: 'Ex. Sorties', value: g && g.type === 'cap' ? (g.name || '') : '' });
   const target = h('input', { type: 'text', inputmode: 'decimal', placeholder: '0', value: g ? (g.target / 100).toString().replace('.', ',') : '' });
-  const accSel = h('select', null, h('option', { value: '' }, 'Tous mes comptes (patrimoine)'), S.accounts.map(a => h('option', { value: a.id }, `${accEmoji(a)} ${a.name}`)));
-  accSel.value = g && g.accountId ? g.accountId : '';
+  const accItems = S.accounts.map(a => [a.id, `${accEmoji(a)} ${a.name}`]);
+  const savAccs = multiChips(accItems, g && g.type === 'saving' ? goalAccs(g) : null, 'Tous mes comptes');
+  const capAccs = multiChips(accItems, g && g.type === 'cap' ? goalAccs(g) : null, 'Tous les comptes');
+  const capCats = multiChips(S.categories.filter(c => c.kind === 'expense').sort(byName).map(c => [c.id, `${c.emoji} ${c.name}`]),
+    g && g.type === 'cap' ? goalCats(g) : null, 'Toutes les dépenses');
   const deadline = h('input', { type: 'date', value: g && g.deadline ? g.deadline : '' });
-  const catSel = h('select', null, S.categories.filter(c => c.kind === 'expense').sort(byName).map(c => h('option', { value: c.id }, `${c.emoji} ${c.name}`)));
-  if (g && g.categoryId) catSel.value = g.categoryId;
   function draw() {
     seg.innerHTML = '';
-    [['saving', 'Épargner un montant'], ['cap', 'Limiter une dépense']].forEach(([k, l]) => seg.append(h('button', { type: 'button', class: k === type ? 'on' : '', onclick: () => { type = k; draw(); } }, l)));
+    [['saving', 'Épargner un montant'], ['cap', 'Limiter des dépenses']].forEach(([k, l]) => seg.append(h('button', { type: 'button', class: k === type ? 'on' : '', onclick: () => { type = k; draw(); } }, l)));
     body.innerHTML = '';
     if (type === 'saving') body.append(
       h('label', { class: 'f' }, h('span', null, 'Nom'), name),
       h('label', { class: 'f' }, h('span', null, 'Montant à atteindre (€)'), target),
-      h('label', { class: 'f' }, h('span', null, 'Suivi sur le solde de'), accSel),
+      h('div', { class: 'f' }, h('span', { class: 'muted small', style: 'display:block;margin-bottom:6px' }, 'Suivi sur le solde de (un ou plusieurs comptes)'), savAccs.el),
       h('label', { class: 'f' }, h('span', null, 'Date limite (optionnel)'), deadline));
     else body.append(
-      h('label', { class: 'f' }, h('span', null, 'Catégorie'), catSel),
-      h('label', { class: 'f' }, h('span', null, 'Plafond par mois (€)'), target));
+      h('div', { class: 'f' }, h('span', { class: 'muted small', style: 'display:block;margin-bottom:6px' }, 'Catégories concernées (une ou plusieurs)'), capCats.el),
+      h('div', { class: 'f' }, h('span', { class: 'muted small', style: 'display:block;margin-bottom:6px' }, 'Comptes concernés'), capAccs.el),
+      h('label', { class: 'f' }, h('span', null, 'Plafond par mois (€)'), target),
+      h('label', { class: 'f' }, h('span', null, 'Nom (optionnel)'), capName));
   }
   draw();
   const err = h('div', { class: 'err' });
@@ -1937,12 +1994,12 @@ function goalForm(g = null) {
       const v = parseAmount(target.value);
       if (!v || v <= 0) { err.textContent = 'Indique un montant.'; return; }
       const rec = g || { id: uid() };
+      delete rec.accountId; delete rec.categoryId;
       if (type === 'saving') {
         if (!name.value.trim()) { err.textContent = 'Donne un nom à l\'objectif.'; return; }
-        Object.assign(rec, { type, name: name.value.trim(), target: v, accountId: accSel.value || null, deadline: deadline.value || null, categoryId: null, emoji: '🎯' });
+        Object.assign(rec, { type, name: name.value.trim(), target: v, accountIds: savAccs.get(), categoryIds: null, deadline: deadline.value || null, emoji: '🎯' });
       } else {
-        if (!catSel.value) { err.textContent = 'Choisis une catégorie.'; return; }
-        Object.assign(rec, { type, name: cat(catSel.value).name, target: v, categoryId: catSel.value, accountId: null, deadline: null });
+        Object.assign(rec, { type, name: capName.value.trim(), target: v, categoryIds: capCats.get(), accountIds: capAccs.get(), deadline: null });
       }
       if (isNew) S.goals.push(rec);
       save(); closeSheet(); refresh();
@@ -1993,7 +2050,7 @@ function accountForm(a = null) {
         if (!confirm(nTx ? `Supprimer « ${a.name} » et ses ${nTx} mouvements ?` : `Supprimer « ${a.name} » ?`)) return;
         S.transactions = S.transactions.filter(t => t.accountId !== a.id && t.toAccountId !== a.id);
         S.accounts = S.accounts.filter(x => x.id !== a.id);
-        S.goals = S.goals.filter(x => x.accountId !== a.id || x.type !== 'saving').map(x => x);
+        pruneGoals('acc', a.id);
         S.rules = S.rules.filter(r => r.target !== 't:' + a.id);
         save(); closeSheet(); refresh();
       } }, 'Supprimer'),
@@ -2035,7 +2092,7 @@ function categoryForm(c = null, kind = 'expense') {
         S.transactions.forEach(t => { if (t.categoryId === c.id) t.categoryId = null; });
         S.categories = S.categories.filter(x => x.id !== c.id);
         S.rules = S.rules.filter(r => r.target !== 'c:' + c.id);
-        S.goals = S.goals.filter(g => g.categoryId !== c.id);
+        pruneGoals('cat', c.id);
         save(); closeSheet(); refresh();
       } }, 'Supprimer'),
       h('button', { type: 'submit', class: 'btn primary' }, isNew ? 'Créer' : 'Enregistrer'))));

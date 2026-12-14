@@ -6,7 +6,7 @@ Application de budget personnelle, **privée et chiffrée**, qui s'installe sur 
 - Import de relevés **PDF, CSV ou OFX** (plusieurs à la fois), lus directement sur l'appareil
 - Virements entre comptes reconnus automatiquement, doublons détectés
 - Catégories personnalisables + règles automatiques qui apprennent de tes choix
-- Objectifs d'épargne (avec montant à mettre de côté par mois) et plafonds de dépenses mensuels
+- Objectifs d'épargne sur un ou plusieurs comptes (avec montant à mettre de côté par mois) et plafonds de dépenses mensuels sur un groupe de catégories et de comptes (ou tout)
 - Anti-arnaque : abonnements détectés, doubles débits, hausses de prix, petits débits suspects
 - Indicateurs : patrimoine, revenus/dépenses, taux d’épargne, dépenses par catégorie, revenus par source (réguliers/ponctuels), évolution sur 12 mois
 
@@ -83,7 +83,7 @@ La liste **🔁 Prélèvements réguliers** récapitule tous tes abonnements dé
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.7.1` → `v1.7.2`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.8.0` → `v1.8.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 
