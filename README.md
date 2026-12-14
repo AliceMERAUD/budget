@@ -3,7 +3,8 @@
 Application de budget personnelle, **privée et chiffrée**, qui s'installe sur ton téléphone.
 
 - Comptes multiples (courant, épargne, espèces…) avec virements internes (non comptés comme dépenses)
-- Import de relevés **PDF, CSV ou OFX**, lus directement sur l'appareil
+- Import de relevés **PDF, CSV ou OFX** (plusieurs à la fois), lus directement sur l'appareil
+- Virements entre comptes reconnus automatiquement, doublons détectés
 - Catégories personnalisables + règles automatiques qui apprennent de tes choix
 - Objectifs d'épargne (avec montant à mettre de côté par mois) et plafonds de dépenses mensuels
 - Indicateurs : patrimoine, revenus/dépenses, taux d'épargne, dépenses par catégorie, évolution sur 12 mois
@@ -40,13 +41,20 @@ Application de budget personnelle, **privée et chiffrée**, qui s'installe sur 
 > **Installe-la d'abord, puis crée ton espace depuis l'icône** sur l'écran d'accueil
 > (sinon tes données resteraient dans Safari). Une fois installée, elle fonctionne même hors connexion.
 
-## 📥 Importer un relevé
+## 📥 Importer des relevés
 
-1. Onglet **Importer** → choisis le compte → choisis le fichier.
-2. Vérifie les lignes, choisis les catégories (ou « virement vers Livret A », par exemple), puis **Importer**.
-3. Tes choix sont retenus : au prochain relevé, les mêmes commerçants seront catégorisés tout seuls.
+1. Onglet **Importer** → choisis un ou **plusieurs** relevés d'un coup (PDF, CSV ou OFX).
+2. Chaque fichier est rattaché à un compte. Il est reconnu tout seul si tu as renseigné le **n° de compte** dans Réglages → Comptes ; sinon, choisis-le dans la liste.
+3. Vérifie les lignes, choisis les catégories, puis **Importer**. Tes choix sont retenus pour les prochains relevés.
 
-Les doublons (relevé importé deux fois, ou virement déjà présent depuis l'autre compte) sont détectés et décochés.
+### Virements entre tes comptes
+- Un virement (ex. « VIR VERS LIVRET A ») marqué « ↔ vers Livret A » **débite le compte courant et crédite le Livret A** : un seul relevé suffit.
+- L'appli repère toute seule les virements (même montant, sens opposé, à 3 jours près) : badge « ✨ Virement détecté ».
+- Si tu importes aussi le relevé de l'autre compte, la ligne correspondante est reconnue et **n'est pas comptée deux fois**.
+- Si l'autre côté avait déjà été enregistré comme simple revenu ou dépense, il est **fusionné** avec le virement.
+
+### Doublons
+Les mouvements déjà enregistrés (relevé importé deux fois, même fichier sélectionné deux fois, saisie manuelle identique) sont signalés et décochés. À la saisie manuelle, l'appli te prévient aussi si un mouvement identique existe déjà.
 
 **Si ta banque n'est pas bien reconnue** : l'export **CSV ou OFX** (« format Money ») depuis ton espace client est
 souvent plus fiable que le PDF. Sinon, en bas de l'écran de vérification, ouvre **Texte extrait (diagnostic)**.
@@ -55,7 +63,7 @@ Remplace les montants et les noms par des valeurs fictives et envoie ce texte : 
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.0.0` → `v1.0.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.1.0` → `v1.1.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 

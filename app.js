@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -142,6 +142,13 @@ async function shareOrDownload(filename, content, mime) {
   const a = h('a', { href: url, download: filename });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+function pickFiles(accept) {
+  return new Promise(res => {
+    const inp = h('input', { type: 'file', accept, multiple: true, style: 'display:none' });
+    inp.addEventListener('change', () => { res([...inp.files]); inp.remove(); });
+    document.body.append(inp); inp.click();
+  });
 }
 function pickFile(accept) {
   return new Promise(res => {
@@ -286,6 +293,19 @@ function monthStats(ym) {
     else { exp += t.amount; const k = t.categoryId || ''; byCat.set(k, (byCat.get(k) || 0) + t.amount); }
   }
   return { inc, exp, net: inc - exp, rate: inc > 0 ? (inc - exp) / inc : null, byCat };
+}
+const DAY = 864e5;
+const daysApart = (a, b) => Math.abs(new Date(a + 'T12:00') - new Date(b + 'T12:00')) / DAY;
+/** Mouvement identique déjà enregistré (même compte, même montant, même jour ; ±4 jours pour un virement). */
+function findSimilar(v, excludeId = null) {
+  return S.transactions.find(t => t.id !== excludeId && t.type === v.type && t.amount === v.amount && t.accountId === v.accountId &&
+    (v.type === 'transfer' ? t.toAccountId === v.toAccountId && daysApart(t.date, v.date) <= 4 : t.date === v.date));
+}
+/** Dépense ou revenu simple qui correspond à l'autre côté d'un virement (même montant, ±4 jours). */
+function findCounterpart(accountId, type, amount, date, excludeIds = []) {
+  return S.transactions
+    .filter(t => !excludeIds.includes(t.id) && t.type === type && t.accountId === accountId && t.amount === amount && daysApart(t.date, date) <= 4)
+    .sort((a, b) => daysApart(a.date, date) - daysApart(b.date, date))[0] || null;
 }
 const uncategorized = () => S.transactions.filter(t => t.type !== 'transfer' && !t.categoryId);
 
@@ -850,13 +870,27 @@ function txForm(t = null, preset = {}) {
       if (!v) { err.textContent = 'Indique un montant.'; return; }
       if (!date.value) { err.textContent = 'Indique une date.'; return; }
       if (type === 'transfer' && fromAcc.value === toAcc.value) { err.textContent = 'Choisis deux comptes différents.'; return; }
-      const rec = t || { id: uid(), created: Date.now(), source: 'manual' };
-      Object.assign(rec, {
+      const vals = {
         type, amount: Math.abs(v), date: date.value, accountId: fromAcc.value,
         toAccountId: type === 'transfer' ? toAcc.value : null,
         categoryId: type === 'transfer' ? null : (catSel.value && catSel.value !== '__new' ? catSel.value : null),
         label: label.value.trim(), note: note.value.trim(),
-      });
+      };
+      // Déjà enregistré ?
+      const same = findSimilar(vals, t ? t.id : null);
+      if (same && !confirm(`Un mouvement identique existe déjà (${dayLabel(same.date)} · ${same.label || 'sans libellé'} · ${fmt(same.amount)}).\n\nL'enregistrer quand même ?`)) return;
+      // Virement : le mouvement d'en face existe déjà sur l'autre compte ? → on fusionne
+      let mergeIds = [];
+      if (type === 'transfer') {
+        const cps = [];
+        const ex = t ? [t.id] : [];
+        if (!t || t.accountId !== vals.accountId) { const c = findCounterpart(vals.accountId, 'expense', vals.amount, vals.date, ex); if (c) cps.push(c); }
+        if (!t || t.accountId !== vals.toAccountId) { const c = findCounterpart(vals.toAccountId, 'income', vals.amount, vals.date, ex); if (c) cps.push(c); }
+        if (cps.length && confirm(`Ce virement apparaît déjà sur l'autre compte :\n${cps.map(c => `• ${acc(c.accountId).name} : ${c.type === 'income' ? '+' : '−'}${fmt(c.amount)} le ${dayLabel(c.date)} (${c.label || 'sans libellé'})`).join('\n')}\n\nLe fusionner avec ce virement pour ne pas le compter deux fois ?`)) mergeIds = cps.map(c => c.id);
+      }
+      const rec = t || { id: uid(), created: Date.now(), source: 'manual' };
+      Object.assign(rec, vals);
+      if (mergeIds.length) S.transactions = S.transactions.filter(x => !mergeIds.includes(x.id));
       if (isNew) S.transactions.push(rec);
       else if (rec.source === 'import' && rec.categoryId) learnRule(rec.label, 'c:' + rec.categoryId);
       save(); closeSheet(); refresh();
@@ -1145,60 +1179,134 @@ function parseOFX(text) {
 
 /* ---- Préparation de la vérification ---- */
 function importHash(accountId, date, amount, label) { return `${accountId}|${date}|${amount}|${norm(label).replace(/[^A-Z0-9]/g, '')}`; }
-function buildPending(rawRows, accountId) {
-  const hashes = new Set(S.transactions.map(t => t.importHash).filter(Boolean));
-  return rawRows.map(r => {
+const allRows = () => pendingImport ? pendingImport.files.flatMap(f => f.rows) : [];
+const fileOf = r => pendingImport.files.find(f => f.id === r.fileId);
+
+/** Le mouvement est-il déjà enregistré ? (import précédent, saisie manuelle, ou virement venant de l'autre compte) */
+function existingDup(accountId, r) {
+  const hash = importHash(accountId, r.date, r.amount, r.label);
+  if (S.transactions.some(t => t.importHash === hash || t.importHash2 === hash)) return 'Déjà importé';
+  const t = S.transactions.find(t => {
+    if (t.amount !== Math.abs(r.amount)) return false;
+    if (t.type === 'transfer') {
+      if (r.amount < 0 ? t.accountId !== accountId : t.toAccountId !== accountId) return false;
+      return daysApart(t.date, r.date) <= 4;
+    }
+    return t.accountId === accountId && t.date === r.date && (t.type === 'income') === (r.amount > 0);
+  });
+  if (!t) return null;
+  if (t.type === 'transfer') {
+    const o = acc(r.amount < 0 ? t.toAccountId : t.accountId);
+    return `Virement déjà enregistré ${r.amount < 0 ? 'vers' : 'depuis'} ${o ? o.name : '?'}`;
+  }
+  return 'Déjà présent ?';
+}
+
+/** Prépare les lignes d'un fichier (doublons, catégories suggérées par les règles). */
+function buildFileRows(file, seen) {
+  const accountId = file.accountId;
+  file.rows = file.parsed.map(r => {
     const hash = importHash(accountId, r.date, r.amount, r.label);
-    let dup = hashes.has(hash);
-    if (!dup) dup = S.transactions.some(t => {
-      const touches = t.accountId === accountId || t.toAccountId === accountId;
-      if (!touches || t.amount !== Math.abs(r.amount)) return false;
-      if (t.type === 'transfer') {
-        const out = t.accountId === accountId;
-        if (out !== r.amount < 0) return false;
-        return Math.abs(new Date(t.date) - new Date(r.date)) <= 4 * 864e5;
-      }
-      return t.date === r.date && (t.type === 'income') === (r.amount > 0);
-    });
+    let dup = existingDup(accountId, r);
+    if (!dup && seen.has(hash)) dup = 'En double dans les fichiers choisis';
+    seen.add(hash);
     let target = suggest(r.label);
     if (target.startsWith('c:')) { const c = cat(target.slice(2)); if (!c || c.kind !== (r.amount > 0 ? 'income' : 'expense')) target = ''; }
     if (target.startsWith('t:') && (!acc(target.slice(2)) || target.slice(2) === accountId)) target = '';
-    return { id: uid(), date: r.date, label: r.label, amount: r.amount, guessed: r.guessed, include: !dup, dup, target, hash, auto: !!target };
+    return { id: uid(), fileId: file.id, accountId, date: r.date, label: r.label, amount: r.amount, guessed: r.guessed,
+      include: !dup, dup, target, hash, auto: !!target, touched: false, autoTransfer: false, pairedWith: null, mergeId: null };
   });
 }
 
-async function handleImportFile(file) {
-  const accountId = importAccount || S.accounts[0].id;
+/** Repère tout seul les virements entre mes comptes (même montant, sens opposé, à 3 jours près). */
+function autoDetectTransfers() {
+  const rows = allRows();
+  for (const r of rows) {
+    if (r.touched || r.target || r.dup || !r.include) continue;
+    // 1) L'autre côté est dans un autre fichier de cet import
+    if (r.amount < 0) {
+      const p = rows.filter(p => p.accountId !== r.accountId && p.amount === -r.amount && !p.touched && !p.dup
+        && (!p.target || p.target === 't:' + r.accountId) && daysApart(p.date, r.date) <= 3)
+        .sort((a, b) => daysApart(a.date, r.date) - daysApart(b.date, r.date))[0];
+      if (p) { r.target = 't:' + p.accountId; r.autoTransfer = true; continue; }
+    }
+    // 2) L'autre côté est déjà enregistré (dépense ou revenu simple sur un autre compte)
+    const type = r.amount < 0 ? 'income' : 'expense';
+    const c = S.transactions
+      .filter(t => t.type === type && t.accountId !== r.accountId && t.amount === Math.abs(r.amount) && daysApart(t.date, r.date) <= 3)
+      .sort((a, b) => daysApart(a.date, r.date) - daysApart(b.date, r.date))[0];
+    if (c) { r.target = 't:' + c.accountId; r.autoTransfer = true; }
+  }
+}
+
+/** Associe chaque virement à son autre côté : ligne d'un autre fichier (ignorée) ou mouvement déjà enregistré (fusionné). */
+function analyzeBatch() {
+  const rows = allRows();
+  rows.forEach(r => { r.pairedWith = null; r.mergeId = null; });
+  const used = new Set(), merged = new Set();
+  for (const r of [...rows].sort((a, b) => a.amount - b.amount)) { // sorties d'argent d'abord
+    if (!r.include || used.has(r.id) || !r.target.startsWith('t:')) continue;
+    const other = r.target.slice(2);
+    const p = rows.filter(p => p !== r && !used.has(p.id) && p.accountId === other && p.amount === -r.amount
+      && daysApart(p.date, r.date) <= 4 && (!p.target.startsWith('t:') || p.target === 't:' + r.accountId))
+      .sort((a, b) => daysApart(a.date, r.date) - daysApart(b.date, r.date))[0];
+    if (p) { used.add(r.id); used.add(p.id); p.pairedWith = r.id; continue; }
+    const c = findCounterpart(other, r.amount < 0 ? 'income' : 'expense', Math.abs(r.amount), r.date, [...merged]);
+    if (c) { r.mergeId = c.id; merged.add(c.id); }
+  }
+}
+
+/** Reconnaît le compte d'un relevé grâce à l'identifiant saisi dans le compte (ex. n° de compte). */
+function detectAccount(raw) {
+  const n = norm(raw || '').replace(/[^A-Z0-9]/g, '');
+  for (const a of S.accounts) {
+    const m = norm(a.match || '').replace(/[^A-Z0-9]/g, '');
+    if (m.length >= 5 && n.includes(m)) return a.id;
+  }
+  return null;
+}
+
+async function readStatement(file) {
   const name = file.name || 'relevé';
   const ext = name.split('.').pop().toLowerCase();
-  toast('Lecture du fichier…', 8000);
-  try {
-    let rawRows, kind, raw = null, csv = null;
-    if (ext === 'pdf' || file.type === 'application/pdf') {
-      kind = 'pdf';
-      const pages = await pdfToLines(await file.arrayBuffer());
-      raw = pages.map((p, i) => `--- Page ${i + 1} ---\n` + p.map(l => l.text).join('\n')).join('\n');
-      rawRows = parsePdfStatement(pages);
-    } else {
-      const text = await readText(file);
-      if (/<OFX>|<STMTTRN>/i.test(text)) { kind = 'ofx'; rawRows = parseOFX(text); }
-      else {
-        kind = 'csv';
-        const table = parseCSV(text);
-        const map = csvAutoMap(table);
-        csv = { table, map };
-        rawRows = csvToRows(table, map);
-      }
-      raw = text.slice(0, 20000);
-    }
-    pendingImport = { fileName: name, accountId, kind, raw, csv, rows: buildPending(rawRows, accountId) };
-    document.querySelectorAll('.toast').forEach(t => t.remove());
-    if (!rawRows.length) toast('Aucun mouvement reconnu automatiquement. Regarde le texte extrait en bas de page.', 6000);
-    refresh();
-  } catch (e) {
-    console.error(e);
-    toast('❌ ' + (e.message || 'Lecture impossible'), 6000);
+  if (ext === 'pdf' || file.type === 'application/pdf') {
+    const pages = await pdfToLines(await file.arrayBuffer());
+    const raw = pages.map((p, i) => `--- Page ${i + 1} ---\n` + p.map(l => l.text).join('\n')).join('\n');
+    return { kind: 'pdf', raw, csv: null, parsed: parsePdfStatement(pages) };
   }
+  const text = await readText(file);
+  if (/<OFX>|<STMTTRN>/i.test(text)) return { kind: 'ofx', raw: text.slice(0, 20000), csv: null, parsed: parseOFX(text) };
+  const table = parseCSV(text);
+  const map = csvAutoMap(table);
+  return { kind: 'csv', raw: text.slice(0, 20000), csv: { table, map }, parsed: csvToRows(table, map) };
+}
+
+async function handleImportFiles(files) {
+  files = [...files].filter(Boolean);
+  if (!files.length) return;
+  pendingImport ||= { files: [] };
+  const seen = new Set(allRows().map(r => r.hash));
+  const failed = [];
+  let i = 0;
+  for (const file of files) {
+    i++;
+    toast(`Lecture ${files.length > 1 ? `${i}/${files.length} ` : ''}: ${file.name}…`, 60000);
+    try {
+      const st = await readStatement(file);
+      const f = { id: uid(), fileName: file.name, ...st, accountId: detectAccount(st.raw) || importAccount || S.accounts[0].id };
+      f.autoAccount = !!detectAccount(st.raw);
+      buildFileRows(f, seen);
+      pendingImport.files.push(f);
+    } catch (e) {
+      console.error(e);
+      failed.push(`${file.name} : ${e.message || 'lecture impossible'}`);
+    }
+  }
+  if (!pendingImport.files.length) pendingImport = null;
+  else { autoDetectTransfers(); analyzeBatch(); }
+  document.querySelectorAll('.toast').forEach(t => t.remove());
+  if (failed.length) toast('❌ ' + failed.join(' · '), 7000);
+  refresh();
 }
 
 function importView() {
@@ -1209,143 +1317,184 @@ function importView() {
   accSel.addEventListener('change', () => { importAccount = accSel.value; });
   return [
     h('div', { class: 'card' },
-      h('h2', null, '1. De quel compte vient ce relevé ?'), accSel,
-      h('h2', { style: 'margin-top:18px' }, '2. Choisis le fichier'),
-      h('button', { class: 'btn primary block', onclick: async () => { const f = await pickFile('.pdf,.csv,.ofx,.qfx,.txt,application/pdf,text/csv'); if (f) handleImportFile(f); } }, '📄 Choisir un relevé (PDF, CSV, OFX)'),
-      h('p', { class: 'muted small' }, 'Le fichier est lu directement sur ton appareil : il n\'est envoyé nulle part.')),
+      h('h2', null, '1. Compte concerné'), accSel,
+      h('p', { class: 'muted small' }, 'Tu pourras changer le compte de chaque fichier à l\'étape suivante. Astuce : renseigne le n° de compte dans Réglages → Comptes pour qu\'il soit reconnu tout seul.'),
+      h('h2', { style: 'margin-top:18px' }, '2. Choisis un ou plusieurs relevés'),
+      h('button', { class: 'btn primary block', onclick: async () => { handleImportFiles(await pickFiles('.pdf,.csv,.ofx,.qfx,.txt,application/pdf,text/csv')); } }, '📄 Choisir des relevés (PDF, CSV, OFX)'),
+      h('p', { class: 'muted small' }, 'Tu peux en sélectionner plusieurs d\'un coup. Les fichiers sont lus sur ton appareil : rien n\'est envoyé.')),
     h('div', { class: 'note' },
-      h('b', null, '💡 Conseils'),
+      h('b', null, '💡 Bon à savoir'),
       h('ul', { style: 'margin:6px 0 0;padding-left:18px' },
-        h('li', null, 'Si ta banque propose un export CSV ou OFX (« format Money »), il est plus fiable que le PDF.'),
-        h('li', null, 'Les doublons (mouvements déjà importés) sont détectés et décochés automatiquement.'),
-        h('li', null, 'Chaque catégorie que tu choisis est retenue : au prochain import, les mêmes commerçants seront catégorisés tout seuls.'))),
+        h('li', null, 'Un virement vers un autre de tes comptes crédite automatiquement ce compte : un seul relevé suffit.'),
+        h('li', null, 'Si tu importes aussi le relevé de l\'autre compte, le virement est reconnu et n\'est pas compté deux fois.'),
+        h('li', null, 'Les mouvements déjà enregistrés sont détectés et décochés.'),
+        h('li', null, 'Tes choix de catégorie sont retenus pour les prochains imports.'),
+        h('li', null, 'Si ta banque propose un export CSV ou OFX, il est souvent plus fiable que le PDF.'))),
   ];
 }
 
 function importReview() {
   const P = pendingImport;
-  const a = acc(P.accountId);
-  const box = h('div');
-  const counter = h('span');
   const go2 = h('button', { class: 'btn primary block' });
+  const rows = allRows();
+  const toImport = rows.filter(r => r.include && !r.pairedWith);
+  go2.textContent = `Importer ${toImport.length} mouvement${toImport.length > 1 ? 's' : ''}`;
+  go2.disabled = !toImport.length;
+  const after = () => { analyzeBatch(); refresh(); };
 
-  function updateCount() {
-    const n = P.rows.filter(r => r.include).length;
-    go2.textContent = `Importer ${n} mouvement${n > 1 ? 's' : ''}`;
-    go2.disabled = !n;
-    const dups = P.rows.filter(r => r.dup).length;
-    counter.textContent = `${P.rows.length} mouvement${P.rows.length > 1 ? 's' : ''} détecté${P.rows.length > 1 ? 's' : ''}` + (dups ? ` · ${dups} déjà présent${dups > 1 ? 's' : ''}` : '');
-  }
   function targetSelect(r) {
     const kind = r.amount > 0 ? 'income' : 'expense';
     const s = h('select', null,
       h('option', { value: '' }, '— À catégoriser plus tard —'),
       h('optgroup', { label: kind === 'income' ? 'Revenus' : 'Dépenses' },
         S.categories.filter(c => c.kind === kind).sort(byName).map(c => h('option', { value: 'c:' + c.id }, `${c.emoji} ${c.name}`))),
-      S.accounts.length > 1 && h('optgroup', { label: 'Virement interne (entre mes comptes)' },
-        S.accounts.filter(x => x.id !== P.accountId).map(x => h('option', { value: 't:' + x.id }, `↔ ${r.amount < 0 ? 'vers' : 'depuis'} ${x.name}`))),
+      S.accounts.length > 1 && h('optgroup', { label: 'Virement entre mes comptes' },
+        S.accounts.filter(x => x.id !== r.accountId).map(x => h('option', { value: 't:' + x.id }, `↔ ${r.amount < 0 ? 'vers' : 'depuis'} ${x.name}`))),
       h('option', { value: '__new' }, '＋ Nouvelle catégorie…'));
     s.value = r.target;
     s.addEventListener('change', () => {
-      if (s.value === '__new') {
+      let val = s.value;
+      if (val === '__new') {
         const name = (prompt('Nom de la nouvelle catégorie :') || '').trim();
         if (!name) { s.value = r.target; return; }
         const c = { id: uid(), name, emoji: kind === 'income' ? '💶' : '📦', kind, color: PALETTE[S.categories.length % 8] };
         S.categories.push(c); save();
-        r.target = 'c:' + c.id; r.auto = false; draw(); return;
+        val = 'c:' + c.id;
       }
-      r.target = s.value; r.auto = false;
-      // applique le même choix aux autres lignes du même commerçant encore vides
+      Object.assign(r, { target: val, auto: false, autoTransfer: false, touched: true });
+      // même choix pour les autres lignes du même commerçant encore vides
       const key = merchantKey(r.label);
-      if (key && s.value) {
-        let n = 0;
-        for (const o of P.rows) if (o !== r && !o.target && merchantKey(o.label) === key && (o.amount > 0) === (r.amount > 0)) { o.target = s.value; n++; }
-        if (n) { toast(`Appliqué aussi à ${n} autre${n > 1 ? 's' : ''} ligne${n > 1 ? 's' : ''} similaire${n > 1 ? 's' : ''}`); draw(); }
+      let n = 0;
+      if (key && val) for (const o of allRows()) {
+        if (o !== r && !o.target && o.accountId === r.accountId && merchantKey(o.label) === key && (o.amount > 0) === (r.amount > 0)) { o.target = val; o.touched = true; n++; }
       }
+      if (n) toast(`Appliqué aussi à ${n} autre${n > 1 ? 's' : ''} ligne${n > 1 ? 's' : ''} similaire${n > 1 ? 's' : ''}`);
+      after();
     });
     return s;
   }
+
   function rowEl(r) {
-    const cb = h('input', { type: 'checkbox', checked: r.include, 'aria-label': 'Importer cette ligne' });
-    const card = h('div', { class: 'imp' + (r.include ? '' : ' off') });
-    cb.addEventListener('change', () => { r.include = cb.checked; card.classList.toggle('off', !r.include); updateCount(); });
-    const amt = h('span', { class: 'amt num ' + (r.amount > 0 ? 'pos' : '') }, fmtSigned(r.amount));
-    const sign = h('button', { class: 'sign', title: 'Inverser le sens (entrée/sortie)', onclick: () => { r.amount = -r.amount; r.guessed = false; if (r.target.startsWith('c:')) r.target = ''; draw(); } }, '±');
+    const paired = r.pairedWith ? rows.find(x => x.id === r.pairedWith) : null;
+    const on = r.include && !paired;
+    const cb = h('input', { type: 'checkbox', checked: on, disabled: !!paired, 'aria-label': 'Importer cette ligne' });
+    cb.addEventListener('change', () => { r.include = cb.checked; r.touched = true; after(); });
+    const sign = h('button', { class: 'sign', title: 'Inverser le sens (entrée/sortie)', onclick: () => {
+      r.amount = -r.amount; r.guessed = false; r.touched = true; if (r.target.startsWith('c:')) r.target = ''; after();
+    } }, '±');
     const dateIn = h('input', { type: 'date', value: r.date, style: 'min-height:34px;padding:4px 8px;font-size:14px;width:auto' });
-    dateIn.addEventListener('change', () => { if (dateIn.value) r.date = dateIn.value; });
+    dateIn.addEventListener('change', () => { if (dateIn.value) { r.date = dateIn.value; after(); } });
     const lbl = h('div', { class: 'lbl', contenteditable: 'true', spellcheck: 'false' }, r.label || '(sans libellé)');
     lbl.addEventListener('blur', () => { r.label = lbl.textContent.trim(); });
-    card.append(
+    const merged = r.mergeId ? S.transactions.find(t => t.id === r.mergeId) : null;
+    const other = r.target.startsWith('t:') ? acc(r.target.slice(2)) : null;
+    return h('div', { class: 'imp' + (on ? '' : ' off') },
       h('div', { class: 'top' }, cb,
         h('div', { class: 'grow' },
           lbl,
           h('div', { class: 'row between', style: 'margin-top:6px;flex-wrap:wrap;gap:6px' },
             dateIn,
-            h('span', { class: 'row', style: 'gap:6px' }, amt, sign)),
+            h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'amt num ' + (r.amount > 0 ? 'pos' : '') }, fmtSigned(r.amount)), !paired && sign)),
           h('div', { style: 'margin-top:4px;display:flex;gap:6px;flex-wrap:wrap' },
-            r.dup && h('span', { class: 'badge' }, '⚠️ Déjà présent ?'),
-            r.guessed && h('span', { class: 'badge' }, 'Sens deviné : vérifie ±'),
-            r.auto && r.target && h('span', { class: 'badge' }, '✨ Catégorie auto')),
-          targetSelect(r))));
-    return card;
+            paired && h('span', { class: 'badge' }, `↔ Déjà compté avec le virement de « ${fileOf(paired).fileName} »`),
+            !paired && r.dup && h('span', { class: 'badge' }, '⚠️ ' + r.dup),
+            !paired && r.guessed && h('span', { class: 'badge' }, 'Sens deviné : vérifie ±'),
+            !paired && r.autoTransfer && h('span', { class: 'badge' }, '✨ Virement détecté'),
+            !paired && !r.autoTransfer && r.auto && r.target && h('span', { class: 'badge' }, '✨ Catégorie auto'),
+            on && other && h('span', { class: 'badge' }, `${other.name} : ${r.amount < 0 ? '+' : '−'}${fmt(Math.abs(r.amount))}`),
+            on && merged && h('span', { class: 'badge' }, `🔗 Fusionné avec « ${merged.label || 'mouvement'} » déjà enregistré`)),
+          !paired && targetSelect(r))));
   }
-  function draw() {
-    box.innerHTML = '';
-    const sorted = [...P.rows].sort((x, y) => x.date.localeCompare(y.date));
-    sorted.forEach(r => box.append(rowEl(r)));
-    updateCount();
+
+  function fileSection(f) {
+    const accSel = accountSelect(f.accountId);
+    accSel.style.cssText = 'min-height:40px;padding:6px 10px;font-size:15px;margin-top:8px';
+    accSel.addEventListener('change', () => {
+      f.accountId = accSel.value; f.autoAccount = false;
+      const seen = new Set(allRows().filter(r => r.fileId !== f.id).map(r => r.hash));
+      buildFileRows(f, seen); autoDetectTransfers(); after();
+    });
+    const n = f.rows.filter(r => r.include && !r.pairedWith).length;
+    const out = [h('div', { class: 'card', style: 'margin-top:18px' },
+      h('div', { class: 'row between' },
+        h('div', { class: 'grow' },
+          h('b', { class: 'ellipsis', style: 'display:block' }, '📄 ' + f.fileName),
+          h('div', { class: 'muted small' }, `${f.rows.length} ligne${f.rows.length > 1 ? 's' : ''} lue${f.rows.length > 1 ? 's' : ''} · ${n} à importer`)),
+        h('button', { class: 'btn sm', 'aria-label': 'Retirer ce fichier', onclick: () => {
+          P.files = P.files.filter(x => x !== f);
+          if (!P.files.length) pendingImport = null; else { autoDetectTransfers(); analyzeBatch(); }
+          refresh();
+        } }, '✕')),
+      h('label', { class: 'f', style: 'margin:6px 0 0' }, h('span', null, f.autoAccount ? 'Compte (reconnu automatiquement)' : 'Compte de ce relevé'), accSel))];
+    if (f.kind === 'csv' && f.csv) {
+      const { table, map } = f.csv;
+      const headers = map.header >= 0 ? table[map.header] : (table[0] || []).map((_, i) => `Colonne ${i + 1}`);
+      const colSel = (key, label) => {
+        const s = h('select', null, h('option', { value: '-1' }, '—'), headers.map((x, i) => h('option', { value: String(i) }, x || `Colonne ${i + 1}`)));
+        s.value = String(map[key]);
+        s.addEventListener('change', () => {
+          map[key] = +s.value; f.parsed = csvToRows(table, map);
+          buildFileRows(f, new Set(allRows().filter(r => r.fileId !== f.id).map(r => r.hash)));
+          autoDetectTransfers(); after();
+        });
+        return h('label', { class: 'f', style: 'margin:6px 0' }, h('span', null, label), s);
+      };
+      out.push(h('details', { class: 'card' }, h('summary', null, 'Colonnes du CSV (si l\'import est incorrect)'),
+        h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:0 10px' },
+          colSel('date', 'Date'), colSel('label', 'Libellé'), colSel('amount', 'Montant (signé)'), colSel('debit', 'Débit'), colSel('credit', 'Crédit')),
+        h('p', { class: 'muted small' }, 'Utilise soit « Montant », soit « Débit » + « Crédit ».')));
+    }
+    if (!f.rows.length) out.push(h('div', { class: 'empty' }, h('div', { class: 'big' }, '🤔'), 'Aucun mouvement reconnu dans ce fichier. Ouvre « Texte extrait » : il montre ce que l\'appli a lu, utile pour l\'adapter à ta banque.'));
+    [...f.rows].sort((a, b) => a.date.localeCompare(b.date)).forEach(r => out.push(rowEl(r)));
+    if (f.raw) out.push(h('details', { class: 'card' }, h('summary', null, 'Texte extrait (diagnostic)'), h('pre', { class: 'raw' }, f.raw)));
+    return out;
   }
 
   go2.addEventListener('click', () => {
-    let n = 0;
-    for (const r of P.rows) {
-      if (!r.include) continue;
+    const list = allRows().filter(r => r.include && !r.pairedWith).sort((a, b) => a.date.localeCompare(b.date));
+    const removeIds = new Set(list.map(r => r.mergeId).filter(Boolean));
+    const removed = S.transactions.filter(t => removeIds.has(t.id));
+    S.transactions = S.transactions.filter(t => !removeIds.has(t.id));
+    let n = 0, nt = 0;
+    for (const r of list) {
       const rec = { id: uid(), created: Date.now() + n, source: 'import', importHash: r.hash, date: r.date, label: r.label, note: '', amount: Math.abs(r.amount) };
       if (r.target.startsWith('t:')) {
         const other = r.target.slice(2);
-        Object.assign(rec, { type: 'transfer', accountId: r.amount < 0 ? P.accountId : other, toAccountId: r.amount < 0 ? other : P.accountId, categoryId: null });
+        Object.assign(rec, { type: 'transfer', accountId: r.amount < 0 ? r.accountId : other, toAccountId: r.amount < 0 ? other : r.accountId, categoryId: null });
+        const partner = allRows().find(p => p.pairedWith === r.id);
+        const m = removed.find(t => t.id === r.mergeId);
+        rec.importHash2 = partner ? partner.hash : (m && m.importHash) || null;
+        nt++;
       } else {
-        Object.assign(rec, { type: r.amount > 0 ? 'income' : 'expense', accountId: P.accountId, toAccountId: null, categoryId: r.target.startsWith('c:') ? r.target.slice(2) : null });
+        Object.assign(rec, { type: r.amount > 0 ? 'income' : 'expense', accountId: r.accountId, toAccountId: null, categoryId: r.target.startsWith('c:') ? r.target.slice(2) : null });
       }
-      if (r.target && !r.auto) learnRule(r.label, r.target);
+      if (r.target && !r.auto && !r.autoTransfer) learnRule(r.label, r.target);
       S.transactions.push(rec); n++;
     }
     save();
     pendingImport = null;
-    toast(`✅ ${n} mouvement${n > 1 ? 's' : ''} importé${n > 1 ? 's' : ''}`);
+    toast(`✅ ${n} mouvement${n > 1 ? 's' : ''} importé${n > 1 ? 's' : ''}` + (nt ? ` dont ${nt} virement${nt > 1 ? 's' : ''} entre comptes` : ''), 4000);
     const unc = uncategorized().length;
-    if (unc) { txFilter = { q: '', acc: '', cat: '__none', month: '' }; }
+    if (unc) txFilter = { q: '', acc: '', cat: '__none', month: '' };
     go(unc ? 'tx' : 'home');
   });
 
-  draw();
+  const dups = rows.filter(r => r.dup && !r.pairedWith).length;
+  const pairs = rows.filter(r => r.pairedWith).length;
   const out = [
     h('div', { class: 'card' },
       h('div', { class: 'row between' },
-        h('div', { class: 'grow' }, h('b', { class: 'ellipsis', style: 'display:block' }, '📄 ' + P.fileName), h('div', { class: 'muted small' }, `${accEmoji(a)} ${a.name} · `, counter)),
+        h('div', { class: 'grow' },
+          h('b', null, `${P.files.length} fichier${P.files.length > 1 ? 's' : ''} · ${rows.length} ligne${rows.length > 1 ? 's' : ''}`),
+          h('div', { class: 'muted small' }, [dups && `${dups} déjà enregistrée${dups > 1 ? 's' : ''}`, pairs && `${pairs} virement${pairs > 1 ? 's' : ''} présent${pairs > 1 ? 's' : ''} sur deux relevés`].filter(Boolean).join(' · ') || 'Vérifie puis importe')),
         h('button', { class: 'btn sm', onclick: () => { pendingImport = null; refresh(); } }, 'Annuler')),
       h('div', { class: 'btns' },
-        h('button', { class: 'btn sm', onclick: () => { P.rows.forEach(r => r.include = true); draw(); } }, 'Tout cocher'),
-        h('button', { class: 'btn sm', onclick: () => { P.rows.forEach(r => r.include = false); draw(); } }, 'Tout décocher'))),
+        h('button', { class: 'btn sm', onclick: () => { allRows().forEach(r => { r.include = true; r.touched = true; }); after(); } }, 'Tout cocher'),
+        h('button', { class: 'btn sm', onclick: () => { allRows().forEach(r => { r.include = false; r.touched = true; }); after(); } }, 'Tout décocher'),
+        h('button', { class: 'btn sm', onclick: async () => handleImportFiles(await pickFiles('.pdf,.csv,.ofx,.qfx,.txt,application/pdf,text/csv')) }, '＋ Fichiers'))),
+    ...P.files.flatMap(fileSection),
   ];
-  if (P.kind === 'csv' && P.csv) {
-    const { table, map } = P.csv;
-    const headers = map.header >= 0 ? table[map.header] : (table[0] || []).map((_, i) => `Colonne ${i + 1}`);
-    const colSel = (key, label) => {
-      const s = h('select', null, h('option', { value: '-1' }, '—'), headers.map((x, i) => h('option', { value: String(i) }, x || `Colonne ${i + 1}`)));
-      s.value = String(map[key]);
-      s.addEventListener('change', () => { map[key] = +s.value; P.rows = buildPending(csvToRows(table, map), P.accountId); refresh(); });
-      return h('label', { class: 'f', style: 'margin:6px 0' }, h('span', null, label), s);
-    };
-    out.push(h('details', { class: 'card' }, h('summary', null, 'Colonnes du CSV (si l\'import est incorrect)'),
-      h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:0 10px' },
-        colSel('date', 'Date'), colSel('label', 'Libellé'), colSel('amount', 'Montant (signé)'), colSel('debit', 'Débit'), colSel('credit', 'Crédit')),
-      h('p', { class: 'muted small' }, 'Utilise soit « Montant », soit « Débit » + « Crédit ».')));
-  }
-  out.push(box);
-  if (P.rows.length) out.push(h('div', { class: 'sticky-actions' }, go2));
-  else out.push(h('div', { class: 'empty' }, h('div', { class: 'big' }, '🤔'), 'Aucun mouvement reconnu dans ce fichier.', h('br'), 'Ouvre « Texte extrait » ci-dessous : il montre ce que l\'appli a lu, utile pour adapter le lecteur à ta banque.'));
-  if (P.raw) out.push(h('details', { class: 'card' }, h('summary', null, 'Texte extrait (diagnostic)'), h('pre', { class: 'raw' }, P.raw)));
+  if (rows.length) out.push(h('div', { class: 'sticky-actions' }, go2));
   return out;
 }
 
@@ -1470,6 +1619,7 @@ function accountForm(a = null) {
   const type = h('select', null, Object.entries(ACCOUNT_TYPES).map(([k, v]) => h('option', { value: k }, `${v.emoji} ${v.label}`)));
   type.value = a ? a.type : 'courant';
   const real = h('input', { type: 'text', inputmode: 'decimal', placeholder: '0,00', value: a ? (balanceOf(a.id) / 100).toFixed(2).replace('.', ',') : '' });
+  const match = h('input', { type: 'text', placeholder: 'Ex. 12345678901', value: a ? (a.match || '') : '' });
   const err = h('div', { class: 'err' });
   const nTx = a ? S.transactions.filter(t => t.accountId === a.id || t.toAccountId === a.id).length : 0;
   openSheet(isNew ? 'Nouveau compte' : 'Modifier le compte', h('form', {
@@ -1478,9 +1628,9 @@ function accountForm(a = null) {
       if (!name.value.trim()) { err.textContent = 'Donne un nom au compte.'; return; }
       const bal = real.value.trim() ? parseAmount(real.value) : 0;
       if (bal == null) { err.textContent = 'Solde illisible.'; return; }
-      if (isNew) S.accounts.push({ id: uid(), name: name.value.trim(), type: type.value, initial: bal, color: PALETTE[S.accounts.length % 8] });
+      if (isNew) S.accounts.push({ id: uid(), name: name.value.trim(), type: type.value, initial: bal, color: PALETTE[S.accounts.length % 8], match: match.value.trim() });
       else {
-        a.name = name.value.trim(); a.type = type.value;
+        a.name = name.value.trim(); a.type = type.value; a.match = match.value.trim();
         a.initial = (a.initial || 0) + (bal - balanceOf(a.id)); // recale le solde sans toucher aux mouvements
       }
       save(); closeSheet(); refresh();
@@ -1491,6 +1641,8 @@ function accountForm(a = null) {
     h('label', { class: 'f' }, h('span', null, isNew ? 'Solde actuel (€)' : 'Solde réel aujourd\'hui (€)'), real),
     h('p', { class: 'muted small' }, isNew ? 'Indique le solde affiché par ta banque aujourd\'hui. Les mouvements importés ensuite le feront évoluer.' :
       'Si le solde ne correspond plus à celui de ta banque, corrige-le ici : l\'appli recale le point de départ sans modifier tes mouvements.'),
+    h('label', { class: 'f' }, h('span', null, 'N° de compte (optionnel)'), match),
+    h('p', { class: 'muted small' }, 'Tel qu\'il apparaît sur tes relevés (au moins 5 caractères, les espaces sont ignorés). Il sert à reconnaître tout seul le compte quand tu importes plusieurs relevés.'),
     err,
     h('div', { class: 'btns' },
       !isNew && h('button', { type: 'button', class: 'btn danger', onclick: () => {
