@@ -101,11 +101,12 @@ Sur le tableau de bord, l'appli analyse tes mouvements (sur ton appareil uniquem
 (à 2 jours près), au moins 2 mois d'affilée, avec un montant égal ou en hausse (les achats fréquents type courses sont exclus), leur coût par mois et par an,
 la date du prochain débit et ceux qui semblent arrêtés. Pour chacun : « ✓ Je garde », « ✂️ À résilier » (l'appli calcule l'économie
 annuelle) ou « 🚫 Résilié ». Si un abonnement marqué résilié est encore prélevé ensuite, une alerte rouge apparaît.
+« 🙅 Pas un abonnement » le retire de la liste et des totaux (récupérable en bas de la page).
 
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.13.0` → `v1.13.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.13.1` → `v1.13.2`). Tes données ne sont pas touchées.
 
 ## Fichiers
 

@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.13.0';
+const APP_VERSION = '1.13.1';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -720,6 +720,9 @@ function fraudScan() {
     pushRec(g, txs, p);
   }
   recurring.sort((a, b) => b.monthly - a.monthly);
+  // « Ce n'est pas un abonnement » : retirés de la liste, des totaux et des alertes d'abonnement
+  const hiddenSubs = recurring.filter(r => (S.subs || {})[r.id]?.status === 'notsub');
+  if (hiddenSubs.length) recurring.splice(0, recurring.length, ...recurring.filter(r => !hiddenSubs.includes(r)));
 
   // 2) Alertes
   const alerts = [];
@@ -772,7 +775,7 @@ function fraudScan() {
     }
   }
   alerts.sort((a, b) => (a.level === 'critical' ? 0 : 1) - (b.level === 'critical' ? 0 : 1) || b.tx.date.localeCompare(a.tx.date));
-  return { recurring, alerts };
+  return { recurring, alerts, hiddenSubs };
 }
 
 function dismissAlert(id) {
@@ -1167,7 +1170,7 @@ function setSub(r, status) {
   if (S.subs[r.id] && status === 'cancelled') toast('🚫 Noté comme résilié : tu seras alertée si un nouveau prélèvement arrive.', 4000);
 }
 function subsView() {
-  const { recurring } = fraudScan();
+  const { recurring, hiddenSubs } = fraudScan();
   const active = recurring.filter(r => r.active), stopped = recurring.filter(r => !r.active);
   const monthly = active.reduce((s, r) => s + r.monthly, 0);
   const toCancel = active.filter(r => subOf(r)?.status === 'tocancel');
@@ -1188,7 +1191,12 @@ function subsView() {
       stillCharged && h('div', { style: 'margin-top:6px' }, statusChip('critical', `Encore prélevé le ${new Date(r.last + 'T12:00').toLocaleDateString('fr-FR')} alors que tu l'as résilié le ${new Date(st.at + 'T12:00').toLocaleDateString('fr-FR')}`)),
       h('div', { style: 'display:flex;gap:6px;margin-top:10px' }, Object.entries(SUB_STATUS).map(([k, v]) =>
         h('button', { class: 'btn sm' + (st?.status === k ? ' primary' : ''), style: 'flex:1;padding:7px 2px;font-size:13px', onclick: () => setSub(r, k) }, v.label))),
-      h('button', { class: 'btn sm', style: 'margin-top:6px;width:100%', onclick: () => { txFilter = { q: r.key.split(' ')[0], acc: r.accountId, cat: '', month: '' }; go('tx'); } }, 'Voir les prélèvements'));
+      h('div', { style: 'display:flex;gap:6px;margin-top:6px' },
+        h('button', { class: 'btn sm', style: 'flex:1;padding:7px 2px;font-size:13px', onclick: () => { txFilter = { q: r.key.split(' ')[0], acc: r.accountId, cat: '', month: '' }; go('tx'); } }, 'Voir les prélèvements'),
+        h('button', { class: 'btn sm', style: 'flex:1;padding:7px 2px;font-size:13px', onclick: () => {
+          S.subs ||= {}; S.subs[r.id] = { status: 'notsub', at: today() }; save(); refresh();
+          toast('🙅 Retiré des abonnements (récupérable en bas de la page)');
+        } }, '🙅 Pas un abonnement')));
   };
   return [
     h('button', { class: 'btn sm', style: 'margin-top:4px', onclick: () => go('home') }, '‹ Retour'),
@@ -1201,6 +1209,11 @@ function subsView() {
     h('p', { class: 'muted small' }, 'Détectés automatiquement : dépenses chez le même bénéficiaire, au même jour du mois (à 2 jours près), au moins 2 mois d\'affilée, avec un montant égal ou en hausse. Passe-les en revue : est-ce que tu les utilises encore tous ?'),
     active.length ? active.map(card) : h('div', { class: 'empty' }, h('div', { class: 'big' }, '🔁'), 'Aucun abonnement détecté pour l\'instant. Importe quelques mois de relevés pour qu\'ils apparaissent.'),
     stopped.length > 0 && [h('div', { class: 'section-title' }, 'Semblent arrêtés'), stopped.map(card)],
+    hiddenSubs.length > 0 && h('details', { class: 'card', style: 'margin-top:18px' },
+      h('summary', null, `🙅 Retirés car ce ne sont pas des abonnements (${hiddenSubs.length})`),
+      h('ul', { class: 'list' }, hiddenSubs.map(r => h('li', { style: 'cursor:default' },
+        h('div', { class: 'grow' }, h('div', { class: 'ellipsis' }, r.label), h('div', { class: 'muted small' }, `${fmt(r.amount)} · ${(acc(r.accountId) || {}).name || ''}`)),
+        h('button', { class: 'btn sm', onclick: () => { delete S.subs[r.id]; save(); refresh(); toast('Remis dans les abonnements'); } }, 'Remettre'))))),
   ];
 }
 
