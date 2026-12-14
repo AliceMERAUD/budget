@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -286,13 +286,14 @@ function balanceOf(accountId, upTo = null) {
 const netWorth = (upTo = null) => S.accounts.reduce((s, a) => s + balanceOf(a.id, upTo), 0);
 
 function monthStats(ym) {
-  let inc = 0, exp = 0; const byCat = new Map();
+  let inc = 0, exp = 0; const byCat = new Map(), incByCat = new Map();
   for (const t of S.transactions) {
     if (t.type === 'transfer' || monthOf(t.date) !== ym) continue;
-    if (t.type === 'income') inc += t.amount;
-    else { exp += t.amount; const k = t.categoryId || ''; byCat.set(k, (byCat.get(k) || 0) + t.amount); }
+    const k = t.categoryId || '';
+    if (t.type === 'income') { inc += t.amount; incByCat.set(k, (incByCat.get(k) || 0) + t.amount); }
+    else { exp += t.amount; byCat.set(k, (byCat.get(k) || 0) + t.amount); }
   }
-  return { inc, exp, net: inc - exp, rate: inc > 0 ? (inc - exp) / inc : null, byCat };
+  return { inc, exp, net: inc - exp, rate: inc > 0 ? (inc - exp) / inc : null, byCat, incByCat };
 }
 const DAY = 864e5;
 const daysApart = (a, b) => Math.abs(new Date(a + 'T12:00') - new Date(b + 'T12:00')) / DAY;
@@ -833,6 +834,53 @@ function fraudHelp() {
     h('button', { class: 'btn primary block', onclick: closeSheet }, 'Compris'));
 }
 
+/** Répartition par catégorie (dépenses ou revenus) du mois affiché, comparée aux 3 mois précédents. */
+function breakdownCard(kind, st) {
+  const isInc = kind === 'income';
+  const map = isInc ? st.incByCat : st.byCat;
+  const total = isInc ? st.inc : st.exp;
+  const cats = [...map.entries()].sort((a, b) => b[1] - a[1]);
+  const prev = [1, 2, 3].map(i => monthStats(addMonths(curMonth, -i)));
+  const prevMaps = prev.map(m => isInc ? m.incByCat : m.byCat);
+  const maxC = cats.length ? cats[0][1] : 1;
+  const extra = [];
+  if (isInc && total) {
+    const prevWithData = prev.filter(m => m.inc || m.exp);
+    if (prevWithData.length) {
+      const avg = prevWithData.reduce((sum, m) => sum + m.inc, 0) / prevWithData.length;
+      const d = avg ? (total - avg) / avg : null;
+      if (d != null) extra.push(h('div', { class: 'muted small' }, `${d >= 0 ? '▲ +' : '▼ '}${pct(d)} par rapport à ta moyenne (${fmt0(avg)})`));
+    }
+    // Revenus réguliers : même source présente dans au moins 2 des 3 mois précédents
+    const seenIn = new Map();
+    [1, 2, 3].forEach(i => {
+      const ym = addMonths(curMonth, -i), keys = new Set();
+      for (const t of S.transactions) if (t.type === 'income' && monthOf(t.date) === ym) keys.add(t.accountId + '|' + (merchantKey(t.label) || t.categoryId || ''));
+      keys.forEach(k => seenIn.set(k, (seenIn.get(k) || 0) + 1));
+    });
+    let regular = 0;
+    for (const t of S.transactions) if (t.type === 'income' && monthOf(t.date) === curMonth && (seenIn.get(t.accountId + '|' + (merchantKey(t.label) || t.categoryId || '')) || 0) >= 2) regular += t.amount;
+    if (prevWithData.length >= 2) extra.push(h('div', { class: 'kpis', style: 'margin:10px 0 4px' },
+      h('div', { class: 'kpi', style: 'padding:10px 12px' }, h('div', { class: 'label' }, '🔁 Réguliers'), h('div', { class: 'value num', style: 'font-size:18px' }, fmt0(regular)), h('div', { class: 'sub' }, pct(regular / total) + ' des revenus')),
+      h('div', { class: 'kpi', style: 'padding:10px 12px' }, h('div', { class: 'label' }, '✨ Ponctuels'), h('div', { class: 'value num', style: 'font-size:18px' }, fmt0(total - regular)), h('div', { class: 'sub' }, 'primes, remboursements…'))));
+  }
+  return h('div', { class: 'card' },
+    h('h2', null, isInc ? 'Revenus par source ' : 'Dépenses par catégorie ', h('span', { class: 'muted' }, '· ' + monthLabel(curMonth))),
+    extra,
+    cats.length ? h('div', { class: 'cat-bars' }, cats.map(([cid, v]) => {
+      const c = cat(cid);
+      const avg = prevMaps.reduce((sum, m) => sum + (m.get(cid) || 0), 0) / 3;
+      const diff = avg > 0 ? (v - avg) / avg : null;
+      return h('div', { class: 'cb', style: 'cursor:pointer', onclick: () => { txFilter = { q: '', acc: '', cat: cid || '__none', month: curMonth }; go('tx'); } },
+        h('div', { class: 'row between' },
+          h('span', { class: 'ellipsis' }, c ? `${c.emoji} ${c.name}` : '🏷️ Non catégorisé'),
+          h('span', { class: 'num' }, h('b', null, fmt0(v)), h('span', { class: 'muted small' }, ' · ' + pct(v / total)))),
+        h('div', { class: 'track' }, h('span', { style: `width:${Math.max(2, v / maxC * 100)}%` + (isInc ? ';background:var(--series-1)' : '') })),
+        diff != null && Math.abs(diff) >= 0.1 && h('div', { class: 'muted small', style: 'margin-top:3px' },
+          `${diff > 0 ? '▲' : '▼'} ${diff > 0 ? '+' : ''}${pct(diff)} vs moyenne des 3 mois précédents`));
+    })) : h('div', { class: 'empty' }, isInc ? 'Aucun revenu ce mois-ci.' : 'Aucune dépense ce mois-ci.'));
+}
+
 function homeView() {
   const st = monthStats(curMonth);
   const isCur = curMonth === monthOf(today());
@@ -884,24 +932,8 @@ function homeView() {
   const caps = S.goals.filter(g => g.type === 'cap');
   if (caps.length) out.push(h('div', { class: 'card' }, h('h2', null, 'Plafonds du mois'), caps.map(g => capRow(g, curMonth))));
 
-  // Dépenses par catégorie
-  const cats = [...st.byCat.entries()].sort((a, b) => b[1] - a[1]);
-  const prev3 = [1, 2, 3].map(i => monthStats(addMonths(curMonth, -i)).byCat);
-  const maxC = cats.length ? cats[0][1] : 1;
-  out.push(h('div', { class: 'card' },
-    h('h2', null, 'Dépenses par catégorie ', h('span', { class: 'muted' }, '· ' + monthLabel(curMonth))),
-    cats.length ? h('div', { class: 'cat-bars' }, cats.map(([cid, v]) => {
-      const c = cat(cid);
-      const avg = prev3.reduce((s, m) => s + (m.get(cid) || 0), 0) / 3;
-      const diff = avg > 0 ? (v - avg) / avg : null;
-      return h('div', { class: 'cb', style: 'cursor:pointer', onclick: () => { txFilter = { q: '', acc: '', cat: cid || '__none', month: curMonth }; go('tx'); } },
-        h('div', { class: 'row between' },
-          h('span', { class: 'ellipsis' }, c ? `${c.emoji} ${c.name}` : '🏷️ Non catégorisé'),
-          h('span', { class: 'num' }, h('b', null, fmt0(v)), h('span', { class: 'muted small' }, ' · ' + pct(v / st.exp)))),
-        h('div', { class: 'track' }, h('span', { style: `width:${Math.max(2, v / maxC * 100)}%` })),
-        diff != null && Math.abs(diff) >= 0.1 && h('div', { class: 'muted small', style: 'margin-top:3px' },
-          `${diff > 0 ? '▲' : '▼'} ${diff > 0 ? '+' : ''}${pct(diff)} vs moyenne des 3 mois précédents`));
-    })) : h('div', { class: 'empty' }, 'Aucune dépense ce mois-ci.')));
+  out.push(breakdownCard('expense', st));
+  out.push(breakdownCard('income', st));
 
   // Graphiques 12 mois
   const months = Array.from({ length: 12 }, (_, i) => addMonths(curMonth, i - 11));

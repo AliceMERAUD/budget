@@ -8,7 +8,7 @@ Application de budget personnelle, **privée et chiffrée**, qui s'installe sur 
 - Catégories personnalisables + règles automatiques qui apprennent de tes choix
 - Objectifs d'épargne (avec montant à mettre de côté par mois) et plafonds de dépenses mensuels
 - Anti-arnaque : abonnements détectés, doubles débits, hausses de prix, petits débits suspects
-- Indicateurs : patrimoine, revenus/dépenses, taux d'épargne, dépenses par catégorie, évolution sur 12 mois
+- Indicateurs : patrimoine, revenus/dépenses, taux d’épargne, dépenses par catégorie, revenus par source (réguliers/ponctuels), évolution sur 12 mois
 
 ## 🔐 Sécurité
 
@@ -83,7 +83,7 @@ La liste **🔁 Prélèvements réguliers** récapitule tous tes abonnements dé
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.6.0` → `v1.6.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.7.0` → `v1.7.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 
