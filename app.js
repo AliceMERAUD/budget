@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.7.1';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -840,16 +840,17 @@ function breakdownCard(kind, st) {
   const map = isInc ? st.incByCat : st.byCat;
   const total = isInc ? st.inc : st.exp;
   const cats = [...map.entries()].sort((a, b) => b[1] - a[1]);
-  const prev = [1, 2, 3].map(i => monthStats(addMonths(curMonth, -i)));
+  // Revenus : médiane sur 6 mois (un gros pic ponctuel ne fausse pas la référence) ; dépenses : moyenne sur 3 mois
+  const prev = (isInc ? [1, 2, 3, 4, 5, 6] : [1, 2, 3]).map(i => monthStats(addMonths(curMonth, -i)));
   const prevMaps = prev.map(m => isInc ? m.incByCat : m.byCat);
   const maxC = cats.length ? cats[0][1] : 1;
   const extra = [];
   if (isInc && total) {
     const prevWithData = prev.filter(m => m.inc || m.exp);
     if (prevWithData.length) {
-      const avg = prevWithData.reduce((sum, m) => sum + m.inc, 0) / prevWithData.length;
-      const d = avg ? (total - avg) / avg : null;
-      if (d != null) extra.push(h('div', { class: 'muted small' }, `${d >= 0 ? '▲ +' : '▼ '}${pct(d)} par rapport à ta moyenne (${fmt0(avg)})`));
+      const med = median(prevWithData.map(m => m.inc));
+      const d = med ? (total - med) / med : null;
+      if (d != null) extra.push(h('div', { class: 'muted small' }, `${d >= 0 ? '▲ +' : '▼ '}${pct(d)} par rapport à ton revenu médian (${fmt0(med)} sur ${prevWithData.length} mois)`));
     }
     // Revenus réguliers : même source présente dans au moins 2 des 3 mois précédents
     const seenIn = new Map();
@@ -869,7 +870,8 @@ function breakdownCard(kind, st) {
     extra,
     cats.length ? h('div', { class: 'cat-bars' }, cats.map(([cid, v]) => {
       const c = cat(cid);
-      const avg = prevMaps.reduce((sum, m) => sum + (m.get(cid) || 0), 0) / 3;
+      const vals = prevMaps.map(m => m.get(cid) || 0);
+      const avg = isInc ? median(vals) : vals.reduce((a, b) => a + b, 0) / vals.length;
       const diff = avg > 0 ? (v - avg) / avg : null;
       return h('div', { class: 'cb', style: 'cursor:pointer', onclick: () => { txFilter = { q: '', acc: '', cat: cid || '__none', month: curMonth }; go('tx'); } },
         h('div', { class: 'row between' },
@@ -877,7 +879,7 @@ function breakdownCard(kind, st) {
           h('span', { class: 'num' }, h('b', null, fmt0(v)), h('span', { class: 'muted small' }, ' · ' + pct(v / total)))),
         h('div', { class: 'track' }, h('span', { style: `width:${Math.max(2, v / maxC * 100)}%` + (isInc ? ';background:var(--series-1)' : '') })),
         diff != null && Math.abs(diff) >= 0.1 && h('div', { class: 'muted small', style: 'margin-top:3px' },
-          `${diff > 0 ? '▲' : '▼'} ${diff > 0 ? '+' : ''}${pct(diff)} vs moyenne des 3 mois précédents`));
+          `${diff > 0 ? '▲' : '▼'} ${diff > 0 ? '+' : ''}${pct(diff)} vs ${isInc ? 'médiane des 6' : 'moyenne des 3'} mois précédents`));
     })) : h('div', { class: 'empty' }, isInc ? 'Aucun revenu ce mois-ci.' : 'Aucune dépense ce mois-ci.'));
 }
 
@@ -945,10 +947,10 @@ function homeView() {
   const last6 = Array.from({ length: 6 }, (_, i) => monthStats(addMonths(curMonth, -i)));
   const withData = last6.filter(m => m.inc || m.exp);
   if (withData.length >= 2) {
-    const avgInc = withData.reduce((s, m) => s + m.inc, 0) / withData.length;
+    const medInc = median(withData.map(m => m.inc));
     const avgExp = withData.reduce((s, m) => s + m.exp, 0) / withData.length;
     out.push(h('div', { class: 'kpis' },
-      h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Revenus moyens'), h('div', { class: 'value num' }, fmt0(avgInc)), h('div', { class: 'sub' }, `sur ${withData.length} mois`)),
+      h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Revenu médian'), h('div', { class: 'value num' }, fmt0(medInc)), h('div', { class: 'sub' }, `sur ${withData.length} mois`)),
       h('div', { class: 'kpi' }, h('div', { class: 'label' }, 'Dépenses moyennes'), h('div', { class: 'value num' }, fmt0(avgExp)), h('div', { class: 'sub' }, `sur ${withData.length} mois`))));
   }
   return out;

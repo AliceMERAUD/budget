@@ -83,7 +83,7 @@ La liste **🔁 Prélèvements réguliers** récapitule tous tes abonnements dé
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.7.0` → `v1.7.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.7.1` → `v1.7.2`). Tes données ne sont pas touchées.
 
 ## Fichiers
 
