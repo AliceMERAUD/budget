@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.11.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -2110,8 +2110,8 @@ const scMonths = () => { const s = monthOf(today()); return Array.from({ length:
 function runScenario(sc) {
   let nw = netWorth(today());
   return scMonths().map(m => {
-    const o = sc.over[m] || {};
-    const inc = o.inc ?? sc.salary, exp = o.exp ?? sc.expenses;
+    const o = sc.over[m] || {}, yv = (sc.years || {})[m.slice(0, 4)] || {};
+    const inc = o.inc ?? yv.inc ?? sc.salary, exp = o.exp ?? yv.exp ?? sc.expenses;
     nw += inc - exp;
     return { m, inc, exp, net: inc - exp, nw, edited: o.inc != null || o.exp != null };
   });
@@ -2139,12 +2139,13 @@ function scenariosView() {
       h('div', { class: 'row between' }, h('b', null, h('span', { class: 'dot', style: `background:${SC_COLORS[i % 4]};margin-right:8px` }), sc.name),
         h('b', { class: 'num' }, fmt0(r[59].nw))),
       h('div', { class: 'muted small', style: 'margin-top:4px' },
-        `Salaire ${fmt0(sc.salary)} · dépenses ${fmt0(sc.expenses)} par mois · épargne moyenne ${fmtSigned(Math.round(avg / 100) * 100).replace(/,00/, '')}/mois`,
+        `Par défaut : salaire ${fmt0(sc.salary)}, dépenses ${fmt0(sc.expenses)} par mois · épargne moyenne ${fmtSigned(Math.round(avg / 100) * 100).replace(/,00/, '')}/mois`,
+        Object.keys(sc.years || {}).length ? ` · ${Object.keys(sc.years).length} année${Object.keys(sc.years).length > 1 ? 's' : ''} personnalisée${Object.keys(sc.years).length > 1 ? 's' : ''}` : '',
         edits ? ` · ${edits} mois modifié${edits > 1 ? 's' : ''}` : ''),
       h('div', { class: 'btns', style: 'margin-top:10px' },
         h('button', { class: 'btn sm primary', onclick: () => { editScenarioId = sc.id; go('scenario'); } }, '✏️ Modifier'),
         list.length < 4 && h('button', { class: 'btn sm', onclick: () => {
-          list.push({ id: uid(), name: sc.name + ' (copie)', salary: sc.salary, expenses: sc.expenses, over: JSON.parse(JSON.stringify(sc.over)) });
+          list.push({ id: uid(), name: sc.name + ' (copie)', salary: sc.salary, expenses: sc.expenses, years: JSON.parse(JSON.stringify(sc.years || {})), over: JSON.parse(JSON.stringify(sc.over)) });
           save(); refresh();
         } }, 'Dupliquer'),
         list.length > 1 && h('button', { class: 'btn sm danger', onclick: () => {
@@ -2175,11 +2176,18 @@ function scenarioEditor() {
     const r = runScenario(sc);
     for (const x of r) {
       const c = cells[x.m]; if (!c) continue;
-      c.inc.placeholder = euroVal(sc.salary); c.exp.placeholder = euroVal(sc.expenses);
+      const yv = (sc.years || {})[x.m.slice(0, 4)] || {};
+      c.inc.placeholder = euroVal(yv.inc ?? sc.salary); c.exp.placeholder = euroVal(yv.exp ?? sc.expenses);
       c.net.textContent = fmtSigned(x.net).replace(/,00/, '');
       c.net.className = 'num small ' + (x.net >= 0 ? 'pos' : '');
       c.nw.textContent = fmt0(x.nw);
       c.row.style.background = x.edited ? 'color-mix(in srgb, var(--accent) 8%, transparent)' : '';
+    }
+    for (const [y, c] of Object.entries(yearCells)) {
+      c.inc.placeholder = euroVal(sc.salary); c.exp.placeholder = euroVal(sc.expenses);
+      const net = r.filter(x => x.m.startsWith(y)).reduce((s, x) => s + x.net, 0);
+      c.tot.textContent = fmtSigned(net).replace(/,\d\d/, '');
+      c.tot.className = 'num small ' + (net >= 0 ? 'pos' : '');
     }
     for (const [y, el] of Object.entries(yearHead)) {
       const ys = r.filter(x => x.m.startsWith(y));
@@ -2201,7 +2209,11 @@ function scenarioEditor() {
   };
   const moneyInput = (value, onChange) => {
     const inp = h('input', { type: 'text', inputmode: 'decimal', value: value == null ? '' : euroVal(value), style: 'min-height:38px;padding:6px 8px;font-size:15px;text-align:right' });
-    inp.addEventListener('change', () => onChange(inp.value));
+    inp.addEventListener('change', () => {
+      onChange(inp.value);
+      const v = inp.value.trim() ? parseAmount(inp.value.replace(/\s/g, '')) : null;
+      if (v != null) inp.value = euroVal(Math.abs(v));
+    });
     return inp;
   };
   const name = h('input', { type: 'text', value: sc.name });
@@ -2210,12 +2222,36 @@ function scenarioEditor() {
   const baseExp = moneyInput(sc.expenses, raw => { const v = parseAmount(raw.replace(/\s/g, '')); if (v != null) { sc.expenses = Math.abs(v); save(); update(); } });
 
   const years = [...new Set(months.map(m => m.slice(0, 4)))];
+  sc.years ||= {};
+  const yearCells = {};
+  const setYear = (y, key, raw) => {
+    const v = raw.trim() === '' ? null : parseAmount(raw.replace(/\s/g, ''));
+    if (raw.trim() !== '' && v == null) return;
+    const o = sc.years[y] || {};
+    if (v == null) delete o[key]; else o[key] = Math.abs(v);
+    if (o.inc == null && o.exp == null) delete sc.years[y]; else sc.years[y] = o;
+    save(); update();
+  };
+  const yearTable = h('div', { class: 'card' },
+    h('h2', null, '📅 Année par année ', h('span', { class: 'muted' }, '· montants par mois')),
+    h('div', { style: 'display:grid;grid-template-columns:52px 1fr 1fr 70px;gap:6px;padding:0 0 4px' },
+      h('span'), h('span', { class: 'muted small' }, 'Salaire'), h('span', { class: 'muted small' }, 'Dépenses'), h('span', { class: 'muted small', style: 'text-align:right' }, 'Épargne / an')),
+    years.map(y => {
+      const yv = sc.years[y] || {};
+      const n = months.filter(m => m.startsWith(y)).length;
+      const inc = moneyInput(yv.inc, raw => setYear(y, 'inc', raw));
+      const exp = moneyInput(yv.exp, raw => setYear(y, 'exp', raw));
+      const tot = h('span', { class: 'num small' });
+      yearCells[y] = { inc, exp, tot };
+      return h('div', { style: 'display:grid;grid-template-columns:52px 1fr 1fr 70px;gap:6px;align-items:center;padding:3px 0' },
+        h('span', null, h('b', null, y), n < 12 ? h('div', { class: 'muted', style: 'font-size:11px' }, `${n} mois`) : null), inc, exp,
+        h('div', { style: 'text-align:right' }, tot));
+    }),
+    h('p', { class: 'muted small', style: 'margin:8px 0 0' }, 'Case vide = valeur par défaut. Pour un changement en cours d\'année (embauche en septembre, déménagement…), ouvre l\'année plus bas et modifie les mois concernés.'));
   const yearBlocks = years.map((y, yi) => {
     const ym = months.filter(m => m.startsWith(y));
     const head = h('span', { class: 'muted small' });
     yearHead[y] = head;
-    const allInc = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Salaire', style: 'min-height:38px;padding:6px 8px;font-size:15px' });
-    const allExp = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Dépenses', style: 'min-height:38px;padding:6px 8px;font-size:15px' });
     const rows = ym.map(m => {
       const o = sc.over[m] || {};
       const inc = moneyInput(o.inc, raw => setOver(m, 'inc', raw));
@@ -2227,22 +2263,8 @@ function scenarioEditor() {
       cells[m] = { inc, exp, net, nw, row };
       return row;
     });
-    return h('details', { class: 'card', open: yi === 0 },
+    return h('details', { class: 'card' },
       h('summary', null, h('b', null, y), ' ', head),
-      h('div', { style: 'display:grid;grid-template-columns:1fr 1fr auto;gap:6px;margin:10px 0 4px;align-items:center' }, allInc, allExp,
-        h('button', { class: 'btn sm', onclick: () => {
-          const vi = allInc.value.trim() ? parseAmount(allInc.value.replace(/\s/g, '')) : null;
-          const ve = allExp.value.trim() ? parseAmount(allExp.value.replace(/\s/g, '')) : null;
-          if (vi == null && ve == null) { toast('Indique un salaire et/ou des dépenses pour toute l\'année.'); return; }
-          for (const m of ym) {
-            const o = sc.over[m] || {};
-            if (vi != null) { o.inc = Math.abs(vi); cells[m].inc.value = euroVal(o.inc); }
-            if (ve != null) { o.exp = Math.abs(ve); cells[m].exp.value = euroVal(o.exp); }
-            sc.over[m] = o;
-          }
-          allInc.value = ''; allExp.value = '';
-          save(); update(); toast(`Appliqué à ${ym.length} mois de ${y}`);
-        } }, 'Toute l\'année')),
       h('div', { style: 'display:grid;grid-template-columns:62px 1fr 1fr 74px;gap:6px;padding:4px' },
         h('span'), h('span', { class: 'muted small' }, 'Revenus'), h('span', { class: 'muted small' }, 'Dépenses'), h('span', { class: 'muted small', style: 'text-align:right' }, 'Épargne / total')),
       rows);
@@ -2253,13 +2275,16 @@ function scenarioEditor() {
     h('div', { class: 'card' },
       h('div', { class: 'row', style: 'gap:8px' }, h('span', { class: 'dot', style: `background:${SC_COLORS[idx % 4]};width:14px;height:14px` }), h('label', { class: 'f grow', style: 'margin:0' }, name)),
       h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px' },
-        h('label', { class: 'f', style: 'margin:0' }, h('span', null, 'Salaire / mois (€)'), baseInc),
-        h('label', { class: 'f', style: 'margin:0' }, h('span', null, 'Dépenses / mois (€)'), baseExp)),
-      h('p', { class: 'muted small', style: 'margin:8px 0 0' }, 'Valeurs « en gros » utilisées pour chaque mois. Modifie ensuite les mois ou les années qui changent (augmentation, congé, gros achat…) : laisse une case vide pour revenir à la valeur de base.')),
+        h('label', { class: 'f', style: 'margin:0' }, h('span', null, 'Salaire / mois par défaut (€)'), baseInc),
+        h('label', { class: 'f', style: 'margin:0' }, h('span', null, 'Dépenses / mois par défaut (€)'), baseExp)),
+      h('p', { class: 'muted small', style: 'margin:8px 0 0' }, 'Utilisés pour toutes les années que tu ne précises pas.')),
     summary,
+    yearTable,
+    h('div', { class: 'section-title' }, '🗓️ Mois par mois'),
     ...yearBlocks,
     h('button', { class: 'btn block', style: 'margin-top:8px', onclick: () => {
-      if (!Object.keys(sc.over).length || !confirm('Effacer toutes les modifications mois par mois de ce scénario ?')) return;
+      if (!Object.keys(sc.over).length) { toast('Aucun mois modifié.'); return; }
+      if (!confirm('Effacer toutes les modifications mois par mois de ce scénario ? (les montants par année sont conservés)')) return;
       sc.over = {}; save(); refresh();
     } }, 'Effacer les modifications mois par mois'),
   ];

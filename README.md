@@ -77,8 +77,9 @@ le graphique mois par mois et la date estimée à laquelle chaque objectif d'ép
 ## 🧪 Scénarios (onglet de Objectifs)
 
 Jusqu'à 4 scénarios comparés sur un même graphique (patrimoine à 1, 3 et 5 ans). Chaque scénario a un salaire et des dépenses
-mensuels « en gros », modifiables ensuite **mois par mois** sur 5 ans, ou pour **toute une année** d'un coup
-(augmentation, congé parental, gros achat…). Une case vide reprend la valeur de base ; les mois modifiés sont surlignés.
+mensuels par défaut, puis un tableau **année par année** (ex. alternance en 2027, CDI à partir de 2028 ; vie chez les parents puis
+loyer) et enfin un ajustement **mois par mois** pour les changements en cours d'année. Une case vide reprend la valeur du niveau au-dessus
+(mois → année → défaut) ; les mois modifiés sont surlignés.
 « Dupliquer » permet de partir d'un scénario existant pour tester une variante.
 
 ## 🛡️ Anti-arnaque
@@ -100,7 +101,7 @@ La liste **🔁 Prélèvements réguliers** récapitule tous tes abonnements dé
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.10.0` → `v1.10.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.11.0` → `v1.11.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 
