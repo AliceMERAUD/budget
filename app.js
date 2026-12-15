@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.14.0';
+const APP_VERSION = '1.15.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -268,6 +268,10 @@ function flush() {
 }
 
 const acc = id => S.accounts.find(a => a.id === id);
+/** Un compte clôturé n'apparaît plus après sa date de fin, mais ses mouvements restent dans l'historique. */
+const isOpen = (a, date = today()) => !!a && (!a.closedAt || date < a.closedAt);
+const openAccounts = (date = today()) => S.accounts.filter(a => isOpen(a, date));
+const accLabel = a => `${accEmoji(a)} ${a.name}${a.closedAt ? ' (clôturé)' : ''}`;
 const cat = id => S.categories.find(c => c.id === id);
 const accEmoji = a => (ACCOUNT_TYPES[a.type] || ACCOUNT_TYPES.autre).emoji;
 
@@ -289,6 +293,7 @@ function bankGap(a) { return a && a.bank ? a.bank.amount - calcBalance(a.id, a.b
 /** Solde affiché : calculé, ou recalé sur le dernier solde saisi depuis la banque (mode « banque »). */
 function balanceOf(accountId, upTo = null) {
   const a = acc(accountId); if (!a) return 0;
+  if (a.closedAt && (upTo || today()) >= a.closedAt) return 0; // compte clôturé : plus compté à partir de sa date de fin
   const b = calcBalance(accountId, upTo);
   return a.mode === 'bank' && a.bank ? b + bankGap(a) : b;
 }
@@ -852,8 +857,8 @@ function validateTransfers(a) {
   const s = h('select', null,
     h('option', { value: '' }, '— Laisser sans catégorie —'),
     h('optgroup', { label: 'Dépenses' }, S.categories.filter(c => c.kind === 'expense').sort(byName).map(c => h('option', { value: 'c:' + c.id }, `${c.emoji} ${c.name}`))),
-    S.accounts.length > 1 && h('optgroup', { label: 'Virement entre mes comptes' },
-      S.accounts.filter(x => x.id !== a.accountId).map(x => h('option', { value: 't:' + x.id }, `↔ vers ${x.name}`))));
+    openAccounts().length > 1 && h('optgroup', { label: 'Virement entre mes comptes' },
+      openAccounts().filter(x => x.id !== a.accountId).map(x => h('option', { value: 't:' + x.id }, `↔ vers ${x.name}`))));
   openSheet('Valider ces virements',
     h('p', { class: 'muted small' }, `${a.txs.length} virements vers « ${a.q.toLowerCase()} » :`),
     h('ul', { class: 'list', style: 'margin-bottom:8px' }, a.txs.slice().reverse().map(t => h('li', { style: 'cursor:default;padding:7px 2px' },
@@ -1306,7 +1311,7 @@ function homeView() {
   // Comptes
   out.push(h('div', { class: 'card' },
     h('h2', null, 'Mes comptes'),
-    h('ul', { class: 'list' }, S.accounts.map(a => {
+    h('ul', { class: 'list' }, S.accounts.filter(a => isOpen(a, end)).map(a => {
       const b = balanceOf(a.id, end);
       return h('li', { onclick: () => { txFilter = { q: '', acc: a.id, cat: '', month: '' }; go('tx'); } },
         h('div', { class: 'emoji' }, accEmoji(a)),
@@ -1391,7 +1396,7 @@ function txView() {
   const filters = h('div', { class: 'card', style: 'padding:12px' },
     search,
     h('div', { style: 'display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px' },
-      sel('acc', [h('option', { value: '' }, 'Tous comptes'), ...S.accounts.map(a => h('option', { value: a.id }, a.name))]),
+      sel('acc', [h('option', { value: '' }, 'Tous comptes'), ...S.accounts.map(a => h('option', { value: a.id }, a.name + (a.closedAt ? ' (clôturé)' : '')))]),
       sel('cat', [h('option', { value: '' }, 'Toutes catég.'), h('option', { value: '__none' }, '🏷️ À catégoriser'), h('option', { value: '__transfer' }, '↔️ Virements'),
         ...[...S.categories].sort(byName).map(c => h('option', { value: c.id }, `${c.emoji} ${c.name}`))]),
       sel('month', [h('option', { value: '' }, 'Tous les mois'), ...months.map(m => h('option', { value: m }, monthLabel(m)))])));
@@ -1495,8 +1500,8 @@ function categorizeView() {
       h('option', { value: '' }, '— Choisir une catégorie —'),
       h('optgroup', { label: kind === 'income' ? 'Revenus' : 'Dépenses' },
         S.categories.filter(c => c.kind === kind).sort(byName).map(c => h('option', { value: 'c:' + c.id }, `${c.emoji} ${c.name}`))),
-      S.accounts.length > 1 && h('optgroup', { label: 'Virement entre mes comptes' },
-        S.accounts.filter(x => x.id !== t.accountId).map(x => h('option', { value: 't:' + x.id }, `↔ ${kind === 'expense' ? 'vers' : 'depuis'} ${x.name}`))),
+      S.accounts.filter(x => x.id !== t.accountId && isOpen(x, t.date)).length > 0 && h('optgroup', { label: 'Virement entre mes comptes' },
+        S.accounts.filter(x => x.id !== t.accountId && isOpen(x, t.date)).map(x => h('option', { value: 't:' + x.id }, `↔ ${kind === 'expense' ? 'vers' : 'depuis'} ${x.name}`))),
       h('option', { value: '__new' }, '＋ Nouvelle catégorie…'));
     s.addEventListener('change', () => {
       let val = s.value;
@@ -1539,20 +1544,21 @@ function categorySelect(kind, selected) {
   });
   return s;
 }
-function accountSelect(selected, exclude) {
-  const s = h('select', null, S.accounts.filter(a => a.id !== exclude).map(a => h('option', { value: a.id }, `${accEmoji(a)} ${a.name}`)));
+function accountSelect(selected, exclude, { all = false } = {}) {
+  const s = h('select', null, S.accounts.filter(a => a.id !== exclude && (all || isOpen(a) || a.id === selected)).map(a => h('option', { value: a.id }, accLabel(a))));
   if (selected) s.value = selected;
   return s;
 }
 
 function txForm(t = null, preset = {}) {
-  if (!S.accounts.length) { toast('Crée d\'abord un compte dans Réglages.'); return; }
+  if (!openAccounts().length && !t) { toast('Aucun compte ouvert : crée ou rouvre un compte dans Réglages.'); return; }
   const isNew = !t;
+  const oa = openAccounts();
   let type = t ? t.type : (preset.type || 'expense');
   const amount = h('input', { type: 'text', inputmode: 'decimal', class: 'big num', placeholder: '0,00', value: t ? (t.amount / 100).toFixed(2).replace('.', ',') : '' });
   const date = h('input', { type: 'date', value: t ? t.date : today() });
-  const fromAcc = accountSelect(t ? t.accountId : (txFilter.acc || S.accounts[0].id));
-  const toAcc = accountSelect(t && t.toAccountId ? t.toAccountId : (S.accounts[1] || S.accounts[0]).id);
+  const fromAcc = accountSelect(t ? t.accountId : (txFilter.acc && isOpen(acc(txFilter.acc)) ? txFilter.acc : oa[0].id));
+  const toAcc = accountSelect(t && t.toAccountId ? t.toAccountId : (oa[1] || oa[0]).id);
   const label = h('input', { type: 'text', placeholder: 'Ex. Courses Carrefour', value: t ? t.label : '' });
   const note = h('input', { type: 'text', placeholder: 'Optionnel', value: t ? (t.note || '') : '' });
   const catBox = h('div');
@@ -2011,7 +2017,7 @@ async function handleImportFiles(files) {
     toast(`Lecture ${files.length > 1 ? `${i}/${files.length} ` : ''}: ${file.name}…`, 60000);
     try {
       const st = await readStatement(file);
-      const f = { id: uid(), fileName: file.name, ...st, accountId: detectAccount(st.raw) || importAccount || S.accounts[0].id };
+      const f = { id: uid(), fileName: file.name, ...st, accountId: detectAccount(st.raw) || importAccount || (openAccounts()[0] || S.accounts[0]).id };
       f.autoAccount = !!detectAccount(st.raw);
       buildFileRows(f, seen);
       pendingImport.files.push(f);
@@ -2029,9 +2035,9 @@ async function handleImportFiles(files) {
 
 function importView() {
   if (pendingImport) return importReview();
-  if (!importAccount || !acc(importAccount)) importAccount = S.accounts[0] && S.accounts[0].id;
+  if (!importAccount || !acc(importAccount)) importAccount = (openAccounts()[0] || S.accounts[0] || {}).id;
   if (!S.accounts.length) return [h('div', { class: 'card' }, 'Crée d\'abord un compte dans Réglages.')];
-  const accSel = accountSelect(importAccount);
+  const accSel = accountSelect(importAccount, null, { all: true });
   accSel.addEventListener('change', () => { importAccount = accSel.value; });
   return [
     h('div', { class: 'card' },
@@ -2069,8 +2075,8 @@ function importReview() {
       h('option', { value: '' }, '— À catégoriser plus tard —'),
       h('optgroup', { label: kind === 'income' ? 'Revenus' : 'Dépenses' },
         S.categories.filter(c => c.kind === kind).sort(byName).map(c => h('option', { value: 'c:' + c.id }, `${c.emoji} ${c.name}`))),
-      S.accounts.length > 1 && h('optgroup', { label: 'Virement entre mes comptes' },
-        S.accounts.filter(x => x.id !== r.accountId).map(x => h('option', { value: 't:' + x.id }, `↔ ${r.amount < 0 ? 'vers' : 'depuis'} ${x.name}`))),
+      S.accounts.filter(x => x.id !== r.accountId && isOpen(x, r.date)).length > 0 && h('optgroup', { label: 'Virement entre mes comptes' },
+        S.accounts.filter(x => x.id !== r.accountId && isOpen(x, r.date)).map(x => h('option', { value: 't:' + x.id }, `↔ ${r.amount < 0 ? 'vers' : 'depuis'} ${x.name}`))),
       h('option', { value: '__new' }, '＋ Nouvelle catégorie…'));
     s.value = r.target;
     s.addEventListener('change', () => {
@@ -2129,7 +2135,7 @@ function importReview() {
   }
 
   function fileSection(f) {
-    const accSel = accountSelect(f.accountId);
+    const accSel = accountSelect(f.accountId, null, { all: true });
     accSel.style.cssText = 'min-height:40px;padding:6px 10px;font-size:15px;margin-top:8px';
     accSel.addEventListener('change', () => {
       f.accountId = accSel.value; f.autoAccount = false;
@@ -2553,7 +2559,7 @@ function goalForm(g = null) {
   const name = h('input', { type: 'text', placeholder: 'Ex. Fonds d\'urgence', value: g && g.type === 'saving' ? g.name : '' });
   const capName = h('input', { type: 'text', placeholder: 'Ex. Sorties', value: g && g.type === 'cap' ? (g.name || '') : '' });
   const target = h('input', { type: 'text', inputmode: 'decimal', placeholder: '0', value: g ? (g.target / 100).toString().replace('.', ',') : '' });
-  const accItems = S.accounts.map(a => [a.id, `${accEmoji(a)} ${a.name}`]);
+  const accItems = S.accounts.filter(a => isOpen(a) || (g && (goalAccs(g) || []).includes(a.id))).map(a => [a.id, accLabel(a)]);
   const savAccs = multiChips(accItems, g && g.type === 'saving' ? goalAccs(g) : null, 'Tous mes comptes');
   const capAccs = multiChips(accItems, g && g.type === 'cap' ? goalAccs(g) : null, 'Tous les comptes');
   const capCats = multiChips(S.categories.filter(c => c.kind === 'expense').sort(byName).map(c => [c.id, `${c.emoji} ${c.name}`]),
@@ -2618,13 +2624,13 @@ function accountMoves(accountId, upTo = null) {
 function recalcView() {
   const out = [h('button', { class: 'btn sm', style: 'margin-top:4px', onclick: () => go('settings') }, '‹ Retour aux réglages'),
     h('p', { class: 'muted small' }, 'Le solde calculé = solde de départ + tous les mouvements enregistrés. Le solde saisi est celui que tu recopies depuis ta banque. Un écart signale souvent un relevé non importé, un mouvement en double ou un solde de départ incorrect.')];
-  const totCalc = S.accounts.reduce((s, a) => s + calcBalance(a.id), 0), totShown = netWorth();
+  const totCalc = openAccounts().reduce((s, a) => s + calcBalance(a.id), 0), totShown = netWorth();
   out.push(h('div', { class: 'kpis' },
     h('div', { class: 'kpi' }, h('div', { class: 'label' }, '🧮 Patrimoine calculé'), h('div', { class: 'value num' }, fmt0(totCalc))),
     h('div', { class: 'kpi' }, h('div', { class: 'label' }, '👁️ Patrimoine affiché'), h('div', { class: 'value num' }, fmt0(totShown)),
       h('div', { class: 'sub' }, totShown === totCalc ? 'identique au calcul' : `écart ${fmtSigned(totShown - totCalc)}`))));
 
-  for (const a of S.accounts) {
+  for (const a of openAccounts()) {
     const mv = accountMoves(a.id);
     const calc = calcBalance(a.id);
     const gap = bankGap(a);
@@ -2671,6 +2677,47 @@ function recalcView() {
   return out;
 }
 
+/** Bloc « Clôturer / Rouvrir » du formulaire de compte. */
+function closeBlock(a) {
+  if (a.closedAt) return h('div', { class: 'note', style: 'margin:14px 0 4px' },
+    `🔒 Compte clôturé le ${new Date(a.closedAt + 'T12:00').toLocaleDateString('fr-FR')}${a.closedAt > today() ? ' (à venir)' : ''}. Ses mouvements restent dans l'historique et les analyses des mois passés.`,
+    h('button', { type: 'button', class: 'btn sm', style: 'margin-top:8px;width:100%', onclick: () => { delete a.closedAt; save(); closeSheet(); refresh(); toast('Compte rouvert'); } }, 'Rouvrir le compte'));
+  const date = h('input', { type: 'date', value: today() });
+  const info = h('div', { class: 'muted small', style: 'margin:6px 0' });
+  const others = openAccounts().filter(x => x.id !== a.id);
+  const target = h('select', null, h('option', { value: '' }, 'Ne pas virer le solde restant'), others.map(x => h('option', { value: x.id }, `↔ Virer le solde vers ${x.name}`)));
+  const upd = () => {
+    const b = balanceOf(a.id, date.value || today());
+    info.textContent = Math.abs(b) < 1 ? `Solde au ${new Date((date.value || today()) + 'T12:00').toLocaleDateString('fr-FR')} : 0 € ✓` :
+      `Il reste ${fmt(b)} sur ce compte à cette date. Vire-le vers un autre compte pour qu'il reste dans ton patrimoine.`;
+    target.parentElement && (target.parentElement.style.display = Math.abs(b) < 1 ? 'none' : '');
+  };
+  date.addEventListener('change', upd);
+  const box = h('details', { style: 'margin:14px 0 4px;border:1px solid var(--border);border-radius:12px;padding:10px 12px' },
+    h('summary', null, '🔒 Clôturer ce compte'),
+    h('p', { class: 'muted small' }, 'Le compte disparaîtra des listes et du patrimoine après la date de fin. Ses mouvements sont gardés pour l\'historique.'),
+    h('label', { class: 'f', style: 'margin:6px 0' }, h('span', null, 'Date de fin'), date),
+    info,
+    h('label', { class: 'f', style: 'margin:6px 0' }, target),
+    h('button', { type: 'button', class: 'btn danger block', onclick: () => {
+      if (!openAccounts().some(x => x.id !== a.id)) { toast('Garde au moins un autre compte ouvert.'); return; }
+      const d = date.value || today();
+      const b = balanceOf(a.id, d);
+      if (Math.abs(b) >= 1 && target.value) {
+        S.transactions.push({ id: uid(), created: Date.now(), source: 'manual', type: 'transfer', amount: Math.abs(b), date: d,
+          accountId: b > 0 ? a.id : target.value, toAccountId: b > 0 ? target.value : a.id, categoryId: null, label: `Clôture ${a.name}`, note: '' });
+      } else if (Math.abs(b) >= 1 && !confirm(`Il reste ${fmt(b)} sur « ${a.name} » au ${new Date(d + 'T12:00').toLocaleDateString('fr-FR')}. Ce montant ne sera plus compté dans ton patrimoine. Clôturer quand même ?`)) return;
+      else if (Math.abs(b) < 1 && !confirm(`Clôturer « ${a.name} » au ${new Date(d + 'T12:00').toLocaleDateString('fr-FR')} ?`)) return;
+      // Après la clôture le compte est vide : on le note comme solde « banque » à cette date (garde l'historique juste)
+      if (Math.abs(b) < 1 || target.value) { a.bank = { amount: 0, date: d }; a.mode = a.mode || 'bank'; }
+      a.closedAt = d;
+      save(); closeSheet(); refresh();
+      toast(`🔒 « ${a.name} » clôturé${Math.abs(b) >= 1 && target.value ? ` · ${fmt(Math.abs(b))} viré vers ${acc(target.value).name}` : ''}`, 4000);
+    } }, 'Clôturer le compte'));
+  setTimeout(upd, 0);
+  return box;
+}
+
 function accountForm(a = null) {
   const isNew = !a;
   const name = h('input', { type: 'text', placeholder: 'Ex. Livret A', value: a ? a.name : '' });
@@ -2707,6 +2754,7 @@ function accountForm(a = null) {
         h('a', { href: '#', onclick: e => { e.preventDefault(); closeSheet(); go('recalc'); } }, 'Voir le recalcul et l\'écart')]),
     h('label', { class: 'f' }, h('span', null, 'N° de compte (optionnel)'), match),
     h('p', { class: 'muted small' }, 'Tel qu\'il apparaît sur tes relevés (au moins 5 caractères, les espaces sont ignorés). Il sert à reconnaître tout seul le compte quand tu importes plusieurs relevés.'),
+    !isNew && closeBlock(a),
     err,
     h('div', { class: 'btns' },
       !isNew && h('button', { type: 'button', class: 'btn danger', onclick: () => {
@@ -2768,7 +2816,7 @@ function ruleForm(r = null) {
   const target = h('select', null,
     h('optgroup', { label: 'Dépenses' }, S.categories.filter(c => c.kind === 'expense').sort(byName).map(c => h('option', { value: 'c:' + c.id }, `${c.emoji} ${c.name}`))),
     h('optgroup', { label: 'Revenus' }, S.categories.filter(c => c.kind === 'income').sort(byName).map(c => h('option', { value: 'c:' + c.id }, `${c.emoji} ${c.name}`))),
-    h('optgroup', { label: 'Virement interne avec' }, S.accounts.map(a => h('option', { value: 't:' + a.id }, `↔ ${a.name}`))));
+    h('optgroup', { label: 'Virement interne avec' }, S.accounts.filter(a => isOpen(a) || (r && r.target === 't:' + a.id)).map(a => h('option', { value: 't:' + a.id }, `↔ ${a.name}`))));
   if (r) target.value = r.target;
   openSheet(isNew ? 'Nouvelle règle' : 'Modifier la règle', h('form', {
     onsubmit: e => {
@@ -2793,7 +2841,7 @@ function settingsView() {
   // Comptes
   out.push(h('div', { class: 'section-title' }, 'Comptes'));
   out.push(h('div', { class: 'card', style: 'padding:4px 16px' },
-    h('ul', { class: 'list' }, S.accounts.map(a => h('li', { onclick: () => accountForm(a) },
+    h('ul', { class: 'list' }, openAccounts().map(a => h('li', { onclick: () => accountForm(a) },
       h('div', { class: 'emoji' }, accEmoji(a)),
       h('div', { class: 'grow ellipsis' }, a.name, h('div', { class: 'muted small' }, (ACCOUNT_TYPES[a.type] || ACCOUNT_TYPES.autre).label)),
       h('div', { style: 'text-align:right' }, h('div', { class: 'num' }, fmt(balanceOf(a.id))),
@@ -2801,6 +2849,14 @@ function settingsView() {
     h('div', { style: 'display:flex;gap:8px;margin:8px 0 10px' },
       h('button', { class: 'btn', style: 'flex:1', onclick: () => accountForm() }, '＋ Ajouter'),
       h('button', { class: 'btn', style: 'flex:1', onclick: () => go('recalc') }, '🔄 Recalcul & écarts'))));
+  const closed = S.accounts.filter(a => !isOpen(a));
+  if (closed.length) out.push(h('details', { class: 'card' },
+    h('summary', null, `🔒 Comptes clôturés (${closed.length})`),
+    h('ul', { class: 'list' }, closed.map(a => h('li', { onclick: () => accountForm(a) },
+      h('div', { class: 'emoji', style: 'opacity:.6' }, accEmoji(a)),
+      h('div', { class: 'grow ellipsis' }, a.name, h('div', { class: 'muted small' }, `Clôturé le ${new Date(a.closedAt + 'T12:00').toLocaleDateString('fr-FR')} · ${S.transactions.filter(t => t.accountId === a.id || t.toAccountId === a.id).length} mouvements gardés`)),
+      h('span', { class: 'muted' }, '›')))),
+    h('p', { class: 'muted small' }, 'Leurs mouvements restent dans l\'historique, les indicateurs et les graphiques des mois passés.')));
 
   // Catégories
   for (const [kind, title] of [['expense', 'Catégories de dépenses'], ['income', 'Catégories de revenus']]) {

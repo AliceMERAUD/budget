@@ -93,6 +93,13 @@ Réglages → Comptes → **🔄 Recalcul & écarts**. Pour chaque compte :
 Tu choisis le solde affiché dans l'appli : **🧮 Calculé** ou **🏦 Saisi (banque)** (le solde de la banque, qui évolue ensuite avec
 les nouveaux mouvements). « Ajuster le départ » corrige le solde de départ pour que le calcul retombe exactement sur celui de la banque.
 
+## 🔒 Clôturer un compte
+
+Réglages → touche le compte → **🔒 Clôturer ce compte** : choisis la date de fin et, s'il reste de l'argent, le compte vers lequel
+le virer (un virement « Clôture … » est créé). À partir de cette date, le compte n'apparaît plus dans les listes, les choix de compte
+ni le patrimoine. Ses mouvements sont gardés : les mois passés, les graphiques et le filtre de Mouvements le montrent toujours.
+Les comptes clôturés sont rangés dans Réglages → « Comptes clôturés », avec un bouton **Rouvrir**.
+
 ## 🛡️ Anti-arnaque
 
 Sur le tableau de bord, l'appli analyse tes mouvements (sur ton appareil uniquement) et signale :
@@ -116,7 +123,7 @@ annuelle) ou « 🚫 Résilié ». Si un abonnement marqué résilié est encore
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.14.0` → `v1.14.1`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.15.0` → `v1.15.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 
