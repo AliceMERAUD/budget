@@ -83,6 +83,16 @@ loyer) et enfin un ajustement **mois par mois** pour les changements en cours d'
 (mois → année → défaut) ; les mois modifiés sont surlignés.
 « Dupliquer » permet de partir d'un scénario existant pour tester une variante.
 
+## 🔄 Recalcul des comptes
+
+Réglages → Comptes → **🔄 Recalcul & écarts**. Pour chaque compte :
+- **solde calculé** = solde de départ + tous les mouvements enregistrés ;
+- **solde saisi** = celui que tu recopies depuis ta banque, avec sa date ;
+- **écart** entre les deux à cette date (un relevé non importé, un doublon ou un mauvais solde de départ).
+
+Tu choisis le solde affiché dans l'appli : **🧮 Calculé** ou **🏦 Saisi (banque)** (le solde de la banque, qui évolue ensuite avec
+les nouveaux mouvements). « Ajuster le départ » corrige le solde de départ pour que le calcul retombe exactement sur celui de la banque.
+
 ## 🛡️ Anti-arnaque
 
 Sur le tableau de bord, l'appli analyse tes mouvements (sur ton appareil uniquement) et signale :
@@ -106,7 +116,7 @@ annuelle) ou « 🚫 Résilié ». Si un abonnement marqué résilié est encore
 ## 🔄 Mettre à jour l'application
 
 Remplace les fichiers dans le dépôt GitHub (Add file → Upload files) et change le numéro dans la première ligne
-de `sw.js` (`mon-budget-v1.13.1` → `v1.13.2`). Tes données ne sont pas touchées.
+de `sw.js` (`mon-budget-v1.14.0` → `v1.14.1`). Tes données ne sont pas touchées.
 
 ## Fichiers
 

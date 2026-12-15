@@ -5,7 +5,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '1.13.1';
+const APP_VERSION = '1.14.0';
 const PBKDF2_ITER = 310000;
 const VAULT_KEY = 'vault';
 
@@ -271,7 +271,8 @@ const acc = id => S.accounts.find(a => a.id === id);
 const cat = id => S.categories.find(c => c.id === id);
 const accEmoji = a => (ACCOUNT_TYPES[a.type] || ACCOUNT_TYPES.autre).emoji;
 
-function balanceOf(accountId, upTo = null) {
+/** Solde calculé : solde de départ + mouvements (jusqu'à la date upTo). */
+function calcBalance(accountId, upTo = null) {
   const a = acc(accountId); if (!a) return 0;
   let b = a.initial || 0;
   for (const t of S.transactions) {
@@ -282,6 +283,14 @@ function balanceOf(accountId, upTo = null) {
     } else if (t.accountId === accountId) b += t.type === 'income' ? t.amount : -t.amount;
   }
   return b;
+}
+/** Écart entre le solde saisi depuis la banque et le solde calculé à la même date (null si rien de saisi). */
+function bankGap(a) { return a && a.bank ? a.bank.amount - calcBalance(a.id, a.bank.date) : null; }
+/** Solde affiché : calculé, ou recalé sur le dernier solde saisi depuis la banque (mode « banque »). */
+function balanceOf(accountId, upTo = null) {
+  const a = acc(accountId); if (!a) return 0;
+  const b = calcBalance(accountId, upTo);
+  return a.mode === 'bank' && a.bank ? b + bankGap(a) : b;
 }
 const netWorth = (upTo = null) => S.accounts.reduce((s, a) => s + balanceOf(a.id, upTo), 0);
 
@@ -511,19 +520,19 @@ function render() {
   const app = $('#app');
   app.innerHTML = '';
   if (!S) { app.append(lockView()); return; }
-  const def = TABS.find(t => t[0] === tab) || { categorize: ['', '', '', 'Catégoriser'], forecast: ['', '', '', 'Prévisions'], scenario: ['', '', '', 'Scénario'], subs: ['', '', '', 'Mes abonnements'] }[tab];
-  const navTab = { categorize: 'tx', forecast: 'home', scenario: 'goals', subs: 'home' }[tab] || tab;
+  const def = TABS.find(t => t[0] === tab) || { categorize: ['', '', '', 'Catégoriser'], forecast: ['', '', '', 'Prévisions'], scenario: ['', '', '', 'Scénario'], subs: ['', '', '', 'Mes abonnements'], recalc: ['', '', '', 'Recalcul des comptes'] }[tab];
+  const navTab = { categorize: 'tx', forecast: 'home', scenario: 'goals', subs: 'home', recalc: 'settings' }[tab] || tab;
   app.append(h('header', { class: 'topbar' },
     h('h1', null, def[3]),
     h('button', { class: 'btn sm', onclick: lock, 'aria-label': 'Verrouiller', title: 'Verrouiller' }, '🔒')));
   const view = h('main', { class: 'view' });
   app.append(view);
-  const VIEWS = { home: homeView, tx: txView, categorize: categorizeView, forecast: forecastView, scenario: scenarioEditor, subs: subsView, import: importView, goals: goalsView, settings: settingsView };
+  const VIEWS = { home: homeView, tx: txView, categorize: categorizeView, forecast: forecastView, scenario: scenarioEditor, subs: subsView, recalc: recalcView, import: importView, goals: goalsView, settings: settingsView };
   view.append(...[].concat(VIEWS[tab]()).flat(Infinity).filter(x => x != null && x !== false && x !== ''));
   app.append(h('nav', { class: 'nav' }, TABS.map(([id, ico, label]) =>
     h('button', { class: navTab === id ? 'active' : '', onclick: () => go(id), 'aria-current': navTab === id ? 'page' : null },
       h('span', { class: 'ico' }, ico), label))));
-  if (!['import', 'settings', 'categorize', 'forecast', 'scenario', 'subs'].includes(tab)) app.append(h('button', { class: 'fab', 'aria-label': 'Ajouter un mouvement', onclick: () => txForm() }, '+'));
+  if (!['import', 'settings', 'categorize', 'forecast', 'scenario', 'subs', 'recalc'].includes(tab)) app.append(h('button', { class: 'fab', 'aria-label': 'Ajouter un mouvement', onclick: () => txForm() }, '+'));
 }
 function refresh() { const y = scrollY; render(); scrollTo(0, y); }
 
@@ -2592,12 +2601,83 @@ function goalForm(g = null) {
 /* =====================================================================
  * Réglages : comptes, catégories, règles, sécurité, sauvegardes
  * ===================================================================== */
+/* =====================================================================
+ * Recalcul des comptes : solde calculé (départ + mouvements) vs solde saisi depuis la banque
+ * ===================================================================== */
+function accountMoves(accountId, upTo = null) {
+  let sum = 0, n = 0;
+  for (const t of S.transactions) {
+    if (upTo && t.date > upTo) continue;
+    if (t.type === 'transfer') {
+      if (t.accountId === accountId) { sum -= t.amount; n++; }
+      if (t.toAccountId === accountId) { sum += t.amount; n++; }
+    } else if (t.accountId === accountId) { sum += t.type === 'income' ? t.amount : -t.amount; n++; }
+  }
+  return { sum, n };
+}
+function recalcView() {
+  const out = [h('button', { class: 'btn sm', style: 'margin-top:4px', onclick: () => go('settings') }, '‹ Retour aux réglages'),
+    h('p', { class: 'muted small' }, 'Le solde calculé = solde de départ + tous les mouvements enregistrés. Le solde saisi est celui que tu recopies depuis ta banque. Un écart signale souvent un relevé non importé, un mouvement en double ou un solde de départ incorrect.')];
+  const totCalc = S.accounts.reduce((s, a) => s + calcBalance(a.id), 0), totShown = netWorth();
+  out.push(h('div', { class: 'kpis' },
+    h('div', { class: 'kpi' }, h('div', { class: 'label' }, '🧮 Patrimoine calculé'), h('div', { class: 'value num' }, fmt0(totCalc))),
+    h('div', { class: 'kpi' }, h('div', { class: 'label' }, '👁️ Patrimoine affiché'), h('div', { class: 'value num' }, fmt0(totShown)),
+      h('div', { class: 'sub' }, totShown === totCalc ? 'identique au calcul' : `écart ${fmtSigned(totShown - totCalc)}`))));
+
+  for (const a of S.accounts) {
+    const mv = accountMoves(a.id);
+    const calc = calcBalance(a.id);
+    const gap = bankGap(a);
+    const mode = a.mode === 'bank' && a.bank ? 'bank' : 'calc';
+    const seg = h('div', { class: 'seg', style: 'margin:10px 0' },
+      [['calc', '🧮 Calculé'], ['bank', '🏦 Saisi (banque)']].map(([k, l]) => h('button', {
+        class: mode === k ? 'on' : '', disabled: k === 'bank' && !a.bank, style: k === 'bank' && !a.bank ? 'opacity:.4' : null,
+        onclick: () => { a.mode = k; save(); refresh(); toast(k === 'bank' ? 'Le solde affiché suit maintenant celui de ta banque' : 'Le solde affiché est maintenant le solde calculé'); } }, l)));
+    const line = (label, value, strong) => h('div', { class: 'row between', style: 'padding:5px 0;border-bottom:1px solid var(--border)' },
+      h('span', { class: strong ? '' : 'muted small' }, label), h('span', { class: 'num', style: strong ? 'font-weight:700' : null }, value));
+    const bAmt = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Solde banque €', value: '' });
+    const bDate = h('input', { type: 'date', value: today() });
+    out.push(h('div', { class: 'card' },
+      h('div', { class: 'row', style: 'gap:10px' }, h('div', { class: 'emoji' }, accEmoji(a)), h('b', { class: 'grow ellipsis' }, a.name),
+        h('span', { class: 'num', style: 'font-weight:700' }, fmt(balanceOf(a.id)))),
+      h('div', { class: 'muted small', style: 'margin-top:2px' }, `Solde affiché dans l'appli (${mode === 'bank' ? 'd\'après ta banque' : 'calculé'})`),
+      seg,
+      line('Solde de départ', fmt(a.initial || 0)),
+      line(`Mouvements (${mv.n})`, fmtSigned(mv.sum)),
+      line('= Solde calculé aujourd\'hui', fmt(calc), true),
+      a.bank ? [
+        line(`Saisi à la main le ${new Date(a.bank.date + 'T12:00').toLocaleDateString('fr-FR')}`, fmt(a.bank.amount), true),
+        line(`Calculé au ${new Date(a.bank.date + 'T12:00').toLocaleDateString('fr-FR')}`, fmt(a.bank.amount - gap)),
+        h('div', { class: 'row between', style: 'padding:8px 0' },
+          Math.abs(gap) < 1 ? statusChip('good', 'Aucun écart') : statusChip(Math.abs(gap) >= 10000 ? 'critical' : 'warning', `Écart de ${fmtSigned(gap)}`),
+          Math.abs(gap) >= 1 && h('span', { class: 'muted small' }, gap > 0 ? 'la banque a plus' : 'la banque a moins')),
+        Math.abs(gap) >= 1 && h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+          h('button', { class: 'btn sm', style: 'flex:1', onclick: () => {
+            if (!confirm(`Ajuster le solde de départ de ${fmtSigned(gap)} pour que le calcul corresponde à ta banque ?`)) return;
+            a.initial = (a.initial || 0) + gap; save(); refresh(); toast('✓ Solde de départ ajusté : plus d\'écart');
+          } }, 'Ajuster le départ (écart → 0)'),
+          h('button', { class: 'btn sm', style: 'flex:1', onclick: () => { txFilter = { q: '', acc: a.id, cat: '', month: '' }; go('tx'); } }, 'Voir les mouvements')),
+      ] : h('p', { class: 'muted small', style: 'margin:8px 0 0' }, 'Aucun solde saisi pour l\'instant : indique celui de ta banque ci-dessous pour comparer.'),
+      h('div', { style: 'display:grid;grid-template-columns:1fr 1fr auto;gap:6px;margin-top:10px;align-items:center' }, bAmt, bDate,
+        h('button', { class: 'btn sm primary', onclick: () => {
+          const v = parseAmount(bAmt.value);
+          if (v == null || !bDate.value) { toast('Indique le solde de ta banque et sa date.'); return; }
+          a.bank = { amount: v, date: bDate.value };
+          if (!a.mode) a.mode = 'bank';
+          save(); refresh(); toast('Solde banque enregistré');
+        } }, 'Saisir')),
+      h('div', { class: 'muted small', style: 'margin-top:4px' }, 'Solde lu dans ton appli bancaire, à la date indiquée (mouvements du jour compris).')));
+  }
+  return out;
+}
+
 function accountForm(a = null) {
   const isNew = !a;
   const name = h('input', { type: 'text', placeholder: 'Ex. Livret A', value: a ? a.name : '' });
   const type = h('select', null, Object.entries(ACCOUNT_TYPES).map(([k, v]) => h('option', { value: k }, `${v.emoji} ${v.label}`)));
   type.value = a ? a.type : 'courant';
-  const real = h('input', { type: 'text', inputmode: 'decimal', placeholder: '0,00', value: a ? (balanceOf(a.id) / 100).toFixed(2).replace('.', ',') : '' });
+  const real = h('input', { type: 'text', inputmode: 'decimal', placeholder: a ? (balanceOf(a.id) / 100).toFixed(2).replace('.', ',') : '0,00', value: '' });
+  const realDate = h('input', { type: 'date', value: today() });
   const match = h('input', { type: 'text', placeholder: 'Ex. 12345678901', value: a ? (a.match || '') : '' });
   const err = h('div', { class: 'err' });
   const nTx = a ? S.transactions.filter(t => t.accountId === a.id || t.toAccountId === a.id).length : 0;
@@ -2605,21 +2685,26 @@ function accountForm(a = null) {
     onsubmit: e => {
       e.preventDefault();
       if (!name.value.trim()) { err.textContent = 'Donne un nom au compte.'; return; }
-      const bal = real.value.trim() ? parseAmount(real.value) : 0;
-      if (bal == null) { err.textContent = 'Solde illisible.'; return; }
-      if (isNew) S.accounts.push({ id: uid(), name: name.value.trim(), type: type.value, initial: bal, color: PALETTE[S.accounts.length % 8], match: match.value.trim() });
+      const bal = real.value.trim() ? parseAmount(real.value) : null;
+      if (real.value.trim() && bal == null) { err.textContent = 'Solde illisible.'; return; }
+      const bankDate = realDate.value || today();
+      if (isNew) S.accounts.push({ id: uid(), name: name.value.trim(), type: type.value, initial: bal || 0, color: PALETTE[S.accounts.length % 8], match: match.value.trim(),
+        bank: { amount: bal || 0, date: bankDate }, mode: 'bank' });
       else {
         a.name = name.value.trim(); a.type = type.value; a.match = match.value.trim();
-        a.initial = (a.initial || 0) + (bal - balanceOf(a.id)); // recale le solde sans toucher aux mouvements
+        if (bal != null) { a.bank = { amount: bal, date: bankDate }; if (!a.mode) a.mode = 'bank'; }
       }
       save(); closeSheet(); refresh();
     }
   },
     h('label', { class: 'f' }, h('span', null, 'Nom'), name),
     h('label', { class: 'f' }, h('span', null, 'Type'), type),
-    h('label', { class: 'f' }, h('span', null, isNew ? 'Solde actuel (€)' : 'Solde réel aujourd\'hui (€)'), real),
-    h('p', { class: 'muted small' }, isNew ? 'Indique le solde affiché par ta banque aujourd\'hui. Les mouvements importés ensuite le feront évoluer.' :
-      'Si le solde ne correspond plus à celui de ta banque, corrige-le ici : l\'appli recale le point de départ sans modifier tes mouvements.'),
+    h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:10px' },
+      h('label', { class: 'f', style: 'margin-bottom:0' }, h('span', null, 'Solde indiqué par ta banque (€)'), real),
+      h('label', { class: 'f', style: 'margin-bottom:0' }, h('span', null, 'Le'), realDate)),
+    h('p', { class: 'muted small' }, isNew ? 'Recopie le solde affiché par ta banque. Tu pourras le comparer au solde calculé à partir des mouvements.' :
+      [`Solde calculé : ${fmt(calcBalance(a.id))}`, a.bank ? ` · saisi : ${fmt(a.bank.amount)} le ${new Date(a.bank.date + 'T12:00').toLocaleDateString('fr-FR')}` : '', '. ',
+        h('a', { href: '#', onclick: e => { e.preventDefault(); closeSheet(); go('recalc'); } }, 'Voir le recalcul et l\'écart')]),
     h('label', { class: 'f' }, h('span', null, 'N° de compte (optionnel)'), match),
     h('p', { class: 'muted small' }, 'Tel qu\'il apparaît sur tes relevés (au moins 5 caractères, les espaces sont ignorés). Il sert à reconnaître tout seul le compte quand tu importes plusieurs relevés.'),
     err,
@@ -2711,8 +2796,11 @@ function settingsView() {
     h('ul', { class: 'list' }, S.accounts.map(a => h('li', { onclick: () => accountForm(a) },
       h('div', { class: 'emoji' }, accEmoji(a)),
       h('div', { class: 'grow ellipsis' }, a.name, h('div', { class: 'muted small' }, (ACCOUNT_TYPES[a.type] || ACCOUNT_TYPES.autre).label)),
-      h('div', { class: 'num' }, fmt(balanceOf(a.id)))))),
-    h('button', { class: 'btn block', style: 'margin:8px 0 10px', onclick: () => accountForm() }, '＋ Ajouter un compte')));
+      h('div', { style: 'text-align:right' }, h('div', { class: 'num' }, fmt(balanceOf(a.id))),
+        a.bank && Math.abs(bankGap(a)) >= 1 && h('div', { class: 'small', style: 'color:var(--critical)' }, `écart ${fmtSigned(bankGap(a))}`))))),
+    h('div', { style: 'display:flex;gap:8px;margin:8px 0 10px' },
+      h('button', { class: 'btn', style: 'flex:1', onclick: () => accountForm() }, '＋ Ajouter'),
+      h('button', { class: 'btn', style: 'flex:1', onclick: () => go('recalc') }, '🔄 Recalcul & écarts'))));
 
   // Catégories
   for (const [kind, title] of [['expense', 'Catégories de dépenses'], ['income', 'Catégories de revenus']]) {
